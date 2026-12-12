@@ -1,0 +1,362 @@
+{
+  "generatedAt": "2026-12-12T15:00:06.964Z",
+  "totals": {
+    "cases": 45,
+    "passed": 45
+  },
+  "groups": [
+    {
+      "name": "XBRL extraction",
+      "description": "Reading the right figure from SEC XBRL data, including restatements, renamed concepts and quarter-only disclosures.",
+      "cases": 15,
+      "passed": 15
+    },
+    {
+      "name": "Ratio maths",
+      "description": "Every ratio the app shows, checked against answers worked out by hand.",
+      "cases": 14,
+      "passed": 14
+    },
+    {
+      "name": "Market maths",
+      "description": "Valuation multiples and price statistics, checked against hand-worked answers.",
+      "cases": 6,
+      "passed": 6
+    },
+    {
+      "name": "Fact-checker",
+      "description": "The checker must pass a correct note, catch planted errors, and accept honest rounding.",
+      "cases": 6,
+      "passed": 6
+    },
+    {
+      "name": "End-to-end",
+      "description": "The whole pipeline on offline data, with no AI key, from ticker to checked note.",
+      "cases": 4,
+      "passed": 4
+    }
+  ],
+  "adversarial": {
+    "mutations": 27,
+    "caught": 27,
+    "falseAlarms": 0,
+    "roundingVariants": 5
+  },
+  "cases": [
+    {
+      "group": "XBRL extraction",
+      "name": "Revenue FY2021",
+      "expected": "8.0000e+8",
+      "actual": "8.0000e+8",
+      "pass": true
+    },
+    {
+      "group": "XBRL extraction",
+      "name": "Revenue FY2022",
+      "expected": "9.0000e+8",
+      "actual": "9.0000e+8",
+      "pass": true
+    },
+    {
+      "group": "XBRL extraction",
+      "name": "Revenue FY2023",
+      "expected": "1.0100e+9",
+      "actual": "1.0100e+9",
+      "pass": true
+    },
+    {
+      "group": "XBRL extraction",
+      "name": "Revenue FY2024",
+      "expected": "1.2000e+9",
+      "actual": "1.2000e+9",
+      "pass": true
+    },
+    {
+      "group": "XBRL extraction",
+      "name": "Revenue FY2025",
+      "expected": "1.5000e+9",
+      "actual": "1.5000e+9",
+      "pass": true
+    },
+    {
+      "group": "XBRL extraction",
+      "name": "Restated FY2023 revenue uses the later filing",
+      "expected": "0000000001-25-000010",
+      "actual": "0000000001-25-000010",
+      "pass": true
+    },
+    {
+      "group": "XBRL extraction",
+      "name": "Old concept used for FY2021",
+      "expected": "us-gaap:SalesRevenueNet",
+      "actual": "us-gaap:SalesRevenueNet",
+      "pass": true
+    },
+    {
+      "group": "XBRL extraction",
+      "name": "10-Q balance sheet not read as a year end",
+      "expected": "2 years",
+      "actual": "2 years",
+      "pass": true
+    },
+    {
+      "group": "XBRL extraction",
+      "name": "Q4 FY2025 revenue derived as FY minus 9 months",
+      "expected": "4.3000e+8",
+      "actual": "4.3000e+8",
+      "pass": true
+    },
+    {
+      "group": "XBRL extraction",
+      "name": "Quarter labels follow the fiscal year",
+      "expected": "Q3 FY2026",
+      "actual": "Q3 FY2026",
+      "pass": true
+    },
+    {
+      "group": "XBRL extraction",
+      "name": "Gross profit derived when not tagged",
+      "expected": "9.0000e+8",
+      "actual": "9.0000e+8",
+      "pass": true
+    },
+    {
+      "group": "XBRL extraction",
+      "name": "Liabilities derived from liabilities and equity",
+      "expected": "1.2000e+9",
+      "actual": "1.2000e+9",
+      "pass": true
+    },
+    {
+      "group": "XBRL extraction",
+      "name": "Trailing twelve months revenue",
+      "expected": "1.8600e+9",
+      "actual": "1.8600e+9",
+      "pass": true
+    },
+    {
+      "group": "XBRL extraction",
+      "name": "Trailing twelve months net income",
+      "expected": "4.3500e+8",
+      "actual": "4.3500e+8",
+      "pass": true
+    },
+    {
+      "group": "XBRL extraction",
+      "name": "Latest shares outstanding from the cover page",
+      "expected": "1.0000e+8",
+      "actual": "1.0000e+8",
+      "pass": true
+    },
+    {
+      "group": "Ratio maths",
+      "name": "Revenue growth",
+      "expected": "0.25",
+      "actual": "0.25",
+      "pass": true
+    },
+    {
+      "group": "Ratio maths",
+      "name": "Revenue CAGR, 4 years",
+      "expected": "0.170174",
+      "actual": "0.170174",
+      "pass": true
+    },
+    {
+      "group": "Ratio maths",
+      "name": "Gross margin",
+      "expected": "0.6",
+      "actual": "0.6",
+      "pass": true
+    },
+    {
+      "group": "Ratio maths",
+      "name": "Operating margin",
+      "expected": "0.3",
+      "actual": "0.3",
+      "pass": true
+    },
+    {
+      "group": "Ratio maths",
+      "name": "Net margin",
+      "expected": "0.24",
+      "actual": "0.24",
+      "pass": true
+    },
+    {
+      "group": "Ratio maths",
+      "name": "Free cash flow margin",
+      "expected": "0.253333",
+      "actual": "0.253333",
+      "pass": true
+    },
+    {
+      "group": "Ratio maths",
+      "name": "Return on average equity",
+      "expected": "0.211765",
+      "actual": "0.211765",
+      "pass": true
+    },
+    {
+      "group": "Ratio maths",
+      "name": "Return on average assets",
+      "expected": "0.128571",
+      "actual": "0.128571",
+      "pass": true
+    },
+    {
+      "group": "Ratio maths",
+      "name": "Current ratio",
+      "expected": "2",
+      "actual": "2",
+      "pass": true
+    },
+    {
+      "group": "Ratio maths",
+      "name": "Long-term debt to equity",
+      "expected": "0.222222",
+      "actual": "0.222222",
+      "pass": true
+    },
+    {
+      "group": "Ratio maths",
+      "name": "Liabilities to assets",
+      "expected": "0.4",
+      "actual": "0.4",
+      "pass": true
+    },
+    {
+      "group": "Ratio maths",
+      "name": "Diluted EPS growth",
+      "expected": "0.5",
+      "actual": "0.5",
+      "pass": true
+    },
+    {
+      "group": "Ratio maths",
+      "name": "R&D intensity",
+      "expected": "0.1",
+      "actual": "0.1",
+      "pass": true
+    },
+    {
+      "group": "Ratio maths",
+      "name": "Computed facts link back to their inputs",
+      "expected": "2 inputs",
+      "actual": "2 inputs",
+      "pass": true
+    },
+    {
+      "group": "Market maths",
+      "name": "Market capitalisation",
+      "expected": "8.7000e+9",
+      "actual": "8.7000e+9",
+      "pass": true
+    },
+    {
+      "group": "Market maths",
+      "name": "Price to earnings (TTM)",
+      "expected": "20",
+      "actual": "20",
+      "pass": true
+    },
+    {
+      "group": "Market maths",
+      "name": "Price to sales (TTM)",
+      "expected": "4.677419",
+      "actual": "4.677419",
+      "pass": true
+    },
+    {
+      "group": "Market maths",
+      "name": "Free cash flow yield",
+      "expected": "0.043678",
+      "actual": "0.043678",
+      "pass": true
+    },
+    {
+      "group": "Market maths",
+      "name": "Annualised volatility of a known series",
+      "expected": "2.252523",
+      "actual": "2.252523",
+      "pass": true
+    },
+    {
+      "group": "Market maths",
+      "name": "Maximum drawdown of a known series",
+      "expected": "-0.25",
+      "actual": "-0.25",
+      "pass": true
+    },
+    {
+      "group": "End-to-end",
+      "name": "Every agent finished",
+      "expected": "8 of 8",
+      "actual": "8 of 8",
+      "pass": true
+    },
+    {
+      "group": "End-to-end",
+      "name": "Peer row built for BETA",
+      "expected": "BETA",
+      "actual": "BETA",
+      "pass": true
+    },
+    {
+      "group": "End-to-end",
+      "name": "Template note passes its own fact-check",
+      "expected": "100",
+      "actual": "100",
+      "pass": true
+    },
+    {
+      "group": "End-to-end",
+      "name": "Every fact has a link or a formula",
+      "expected": "all",
+      "actual": "all",
+      "pass": true
+    },
+    {
+      "group": "Fact-checker",
+      "name": "Correct note has no issues",
+      "expected": "0 issues",
+      "actual": "0 issues",
+      "pass": true
+    },
+    {
+      "group": "Fact-checker",
+      "name": "Planted wrong figures are caught",
+      "expected": "27 of 27",
+      "actual": "27 of 27",
+      "pass": true
+    },
+    {
+      "group": "Fact-checker",
+      "name": "Honest rounding is not flagged",
+      "expected": "0 false alarms",
+      "actual": "0 false alarms in 5 variants",
+      "pass": true
+    },
+    {
+      "group": "Fact-checker",
+      "name": "Citation to a source that does not exist",
+      "expected": "flagged",
+      "actual": "flagged",
+      "pass": true
+    },
+    {
+      "group": "Fact-checker",
+      "name": "Figure with no citation",
+      "expected": "flagged",
+      "actual": "flagged",
+      "pass": true
+    },
+    {
+      "group": "Fact-checker",
+      "name": "Right figure, wrong citation",
+      "expected": "warns and points to F17",
+      "actual": "$360.0M matches F17 (Net income, FY2025), which this sentence does not cite.",
+      "pass": true
+    }
+  ]
+}
