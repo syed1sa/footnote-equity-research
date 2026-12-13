@@ -19,6 +19,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <span className="hidden rounded-full border border-ink-300 px-2 py-0.5 text-[10px] font-medium text-ink-500 sm:inline">Equity research</span>
             </Link>
             <nav className="flex items-center gap-5 text-sm text-ink-700">
+              <Link href="/demo" className="hover:text-ink-950">Demo</Link>
               <Link href="/how-it-works" className="hover:text-ink-950">How it works</Link>
               <Link href="/evals" className="hover:text-ink-950">Accuracy</Link>
             </nav>

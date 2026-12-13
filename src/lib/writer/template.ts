@@ -12,6 +12,8 @@ const c = (...facts: (Fact | undefined)[]) => {
 };
 const v = (f?: Fact) => (f ? formatFactValue(f) : "");
 const has = (...f: (Fact | undefined)[]) => f.every(Boolean);
+/** A margin change fact written as percentage points, e.g. "2.5 percentage points". */
+const pts = (f?: Fact) => (typeof f?.value === "number" ? `${Math.abs(f.value * 100).toFixed(1)} percentage points` : "");
 
 export function templateNote(ctx: WriterContext): ResearchNote {
   const { profile, fin, market } = ctx;
@@ -26,6 +28,12 @@ export function templateNote(ctx: WriterContext): ResearchNote {
   const fcf = get(cur?.factIds.freeCashFlow);
   const cash = get(cur?.factIds.cash);
   const debt = get(cur?.factIds.longTermDebt);
+  const key = (k: string) => ctx.facts.find((f) => f.key === `${profile.ticker}.${k}`);
+  const num = (f?: Fact) => (typeof f?.value === "number" ? f.value : undefined);
+  const medPe = key("peerMedian.pe");
+  const medOm = key("peerMedian.operatingMargin");
+  const medGrowth = key("peerMedian.revenueGrowth");
+  const pePrem = key("peerPremium.pe");
   const sections: NoteSection[] = [];
   const para = (id: string, title: string, sentences: (string | false | undefined)[]) => {
     const text = sentences.filter(Boolean).join(" ");
@@ -48,7 +56,10 @@ export function templateNote(ctx: WriterContext): ResearchNote {
 
   para("profitability", "Profitability and cash generation", [
     has(r.grossMargin) && `Gross margin was ${v(r.grossMargin)}${c(r.grossMargin)}.`,
-    has(r.operatingMargin) && `Operating margin was ${v(r.operatingMargin)}${c(r.operatingMargin)}.`,
+    has(r.operatingMargin) &&
+      `Operating margin was ${v(r.operatingMargin)}${c(r.operatingMargin)}${
+        has(r.operatingMarginChange) ? `, ${num(r.operatingMarginChange)! >= 0 ? "up" : "down"} ${pts(r.operatingMarginChange)} on the prior year${c(r.operatingMarginChange)}` : ""
+      }.`,
     has(r.netMargin) && `Net margin was ${v(r.netMargin)}${c(r.netMargin)}.`,
     has(fcf) && `Free cash flow was ${v(fcf)}${c(fcf)}${has(r.fcfMargin) ? `, or ${v(r.fcfMargin)} of revenue${c(r.fcfMargin)}` : ""}.`,
     has(r.roe) && `Return on average equity was ${v(r.roe)}${c(r.roe)}.`,
@@ -68,6 +79,8 @@ export function templateNote(ctx: WriterContext): ResearchNote {
     has(market.marketCap) && `That gives a market value of ${v(market.marketCap)}${c(market.marketCap)}.`,
     has(market.pe) && `The price to earnings multiple is ${v(market.pe)}${c(market.pe)}.`,
     has(market.ps) && `The price to sales multiple is ${v(market.ps)}${c(market.ps)}.`,
+    has(pePrem, medPe) &&
+      `Against a peer median P/E of ${v(medPe)}${c(medPe)}, the shares trade at a ${num(pePrem)! >= 0 ? "premium" : "discount"} of ${v(pePrem).replace("-", "")}${c(pePrem)}.`,
     has(market.volatility) && `Annualised volatility over the past year was ${v(market.volatility)}${c(market.volatility)}.`,
   ]);
 
@@ -81,10 +94,43 @@ export function templateNote(ctx: WriterContext): ResearchNote {
       const bits = [g && `revenue growth of ${v(g)}`, om && `an operating margin of ${v(om)}`].filter(Boolean).join(" and ");
       return bits ? `${p.name} (${p.ticker}) reported ${bits}${c(g, om)}.` : undefined;
     });
-  para("peers", "Peer comparison", peerLines);
+  para("peers", "Peer comparison", [
+    has(medGrowth, r.revenueGrowth) &&
+      `Revenue growth of ${v(r.revenueGrowth)}${c(r.revenueGrowth)} compares with a peer median of ${v(medGrowth)}${c(medGrowth)}.`,
+    has(medOm, r.operatingMargin) &&
+      `The operating margin of ${v(r.operatingMargin)}${c(r.operatingMargin)} compares with a peer median of ${v(medOm)}${c(medOm)}.`,
+    ...peerLines,
+  ]);
 
   const newsLines = ctx.news.slice(0, 4).map((n) => `${n.publisher} reported: "${n.title.replace(/"/g, "'")}" [${n.id}].`);
   para("news", "Recent news", newsLines);
+
+  // Risks: simple, transparent rules over the computed facts.
+  const risks: (string | false | undefined)[] = [
+    num(r.operatingMarginChange) !== undefined && num(r.operatingMarginChange)! < -0.02 &&
+      `Operating margin fell ${pts(r.operatingMarginChange)} in ${fy}${c(r.operatingMarginChange)}, which needs explaining in the next filings.`,
+    num(r.revenueGrowth) !== undefined && num(r.revenueGrowth)! < 0 && `Revenue declined ${v(r.revenueGrowth).replace("-", "")} year on year${c(r.revenueGrowth)}.`,
+    num(r.debtToEquity) !== undefined && num(r.debtToEquity)! > 1 && `Long-term debt is ${v(r.debtToEquity)} times equity${c(r.debtToEquity)}, which leaves less room if earnings fall.`,
+    num(r.currentRatio) !== undefined && num(r.currentRatio)! < 1 && `Current liabilities exceed current assets, with a current ratio of ${v(r.currentRatio)}${c(r.currentRatio)}.`,
+    num(pePrem) !== undefined && num(pePrem)! > 0.3 &&
+      `At a ${v(pePrem)} P/E premium to peers${c(pePrem)}, the valuation assumes growth stays ahead of the group; a slowdown could hit the multiple.`,
+    num(market.volatility) !== undefined && num(market.volatility)! > 0.45 && `The shares are volatile, with annualised volatility of ${v(market.volatility)}${c(market.volatility)}.`,
+    num(market.maxDrawdown) !== undefined && num(market.maxDrawdown)! < -0.25 &&
+      `The shares fell as much as ${v(market.maxDrawdown).replace("-", "")} from a peak in the past year${c(market.maxDrawdown)}.`,
+    ...ctx.news
+      .filter((n) => n.sentiment === "negative" && n.materiality !== "low")
+      .slice(0, 2)
+      .map((n) => `Negative news to follow: "${n.title.replace(/"/g, "'")}" [${n.id}].`),
+  ];
+  if (!risks.some(Boolean) && has(rev)) risks.push(`No rule-based warning signs were triggered by the ${fy} figures${c(rev)}; that is a screen, not a guarantee.`);
+  para("risks", "Risks flagged by the data", risks);
+
+  const nextFiling = ctx.filings.find((f) => f.form === "10-Q" || f.form === "10-K");
+  para("watch", "What to watch", [
+    has(fin.ttm.revenue) && `Whether trailing revenue keeps rising from ${v(fin.ttm.revenue)}${c(fin.ttm.revenue)} in the next quarterly report.`,
+    has(r.operatingMargin) && `Whether the operating margin holds near ${v(r.operatingMargin)}${c(r.operatingMargin)}.`,
+    nextFiling && `The latest periodic report on file is the ${nextFiling.form} filed on ${nextFiling.filed} [${nextFiling.id}]; the next one will update these figures.`,
+  ]);
 
   const summaryBits = [
     has(rev) && `${profile.name} reported ${fy} revenue of ${v(rev)}${c(rev)}`,

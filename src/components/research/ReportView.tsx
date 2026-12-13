@@ -1,11 +1,11 @@
 "use client";
 
 import { Fragment, useMemo, useState } from "react";
-import { download, toMarkdown } from "@/lib/export";
+import { download, toCsv, toMarkdown } from "@/lib/export";
 import { formatFactValue, formatMoney, formatValue } from "@/lib/facts";
 import type { AgentId, Fact, ResearchReport } from "@/lib/types";
 import { AgentPanel, type AgentState } from "./AgentPanel";
-import { IncomeChart, MarginChart, PriceChart } from "./Charts";
+import { IncomeChart, MarginChart, PriceChart, QuarterChart } from "./Charts";
 import { SourceDrawer, type Lookup } from "./SourceDrawer";
 
 const CITE = /\[((?:[FNS]\d+)(?:\s*,\s*[FNS]\d+)*)\]/g;
@@ -65,6 +65,7 @@ export function ReportView({ report, agents, onRerun }: { report: ResearchReport
   const cik = String(Number(report.profile.cik));
 
   const exportMd = () => download(`${t}-research-${report.generatedAt.slice(0, 10)}.md`, toMarkdown(report), "text/markdown");
+  const exportCsv = () => download(`${t}-fact-ledger-${report.generatedAt.slice(0, 10)}.csv`, toCsv(report), "text/csv");
   const exportJson = () => download(`${t}-research-${report.generatedAt.slice(0, 10)}.json`, JSON.stringify(report, null, 2), "application/json");
 
   return (
@@ -83,12 +84,13 @@ export function ReportView({ report, agents, onRerun }: { report: ResearchReport
           <h1 className="mt-1 text-3xl font-semibold tracking-tight">{report.profile.name}</h1>
           <p className="mt-1 text-sm text-ink-500">
             Generated {new Date(report.generatedAt).toLocaleString()} in {(report.durationMs / 1000).toFixed(0)}s ·{" "}
-            {report.note.writer === "llm" ? `written by ${report.note.model}` : "template writer (no AI key set)"}
+            {report.note.writer === "llm" ? `written by ${report.note.model}` : "template writer (no AI model used)"}
           </p>
         </div>
         <div className="no-print flex flex-wrap gap-2">
           <button onClick={exportMd} className="rounded-lg border border-ink-300 bg-white px-3 py-2 text-sm hover:bg-ink-100">Markdown</button>
           <button onClick={exportJson} className="rounded-lg border border-ink-300 bg-white px-3 py-2 text-sm hover:bg-ink-100">JSON</button>
+          <button onClick={exportCsv} className="rounded-lg border border-ink-300 bg-white px-3 py-2 text-sm hover:bg-ink-100">Ledger CSV</button>
           <button onClick={() => window.print()} className="rounded-lg border border-ink-300 bg-white px-3 py-2 text-sm hover:bg-ink-100">Print / PDF</button>
           {onRerun && (
             <button onClick={onRerun} className="rounded-lg bg-ink-900 px-3 py-2 text-sm font-medium text-white hover:bg-ink-800">Run again</button>
@@ -153,6 +155,17 @@ export function ReportView({ report, agents, onRerun }: { report: ResearchReport
                 <IncomeChart annual={report.annual} />
               </div>
             </div>
+            {(report.quarters?.length ?? 0) > 0 && (
+              <div className="card p-5 md:col-span-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <p className="label">Last eight quarters</p>
+                  <p className="text-xs text-ink-500">Lighter bars are fourth quarters derived as the full year minus nine months.</p>
+                </div>
+                <div className="mt-3">
+                  <QuarterChart quarters={report.quarters} />
+                </div>
+              </div>
+            )}
             <div className="card p-5">
               <p className="label">Margins</p>
               <div className="mt-3">
@@ -255,6 +268,28 @@ export function ReportView({ report, agents, onRerun }: { report: ResearchReport
                       </tr>
                     );
                   })}
+                  {(() => {
+                    const med = (k: string) => byKey(`${t}.peerMedian.${k}`);
+                    const cells: [string, "percent" | "x" | "USD" | ""][] = [["", ""], ["", ""], ["revenueGrowth", "percent"], ["grossMargin", "percent"], ["operatingMargin", "percent"], ["", ""], ["", ""], ["", ""], ["pe", "x"], ["ps", "x"]];
+                    if (!cells.some(([k]) => k && med(k))) return null;
+                    return (
+                      <tr className="border-t border-ink-300 text-ink-700">
+                        <td className="py-1.5 pr-4 text-xs font-semibold uppercase tracking-wide">Peer median</td>
+                        {cells.map(([k], i) => {
+                          const f = k ? med(k) : undefined;
+                          return (
+                            <td key={i} className="py-1.5 pl-3 text-right">
+                              {f ? (
+                                <button onClick={() => setOpen(f.id)} className="hover:text-accent-600 hover:underline">{formatFactValue(f)}</button>
+                              ) : (
+                                ""
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })()}
                 </tbody>
               </table>
               <p className="mt-3 text-xs text-ink-500">Peers report on different fiscal calendars; the FY column shows which year each row uses.</p>

@@ -53,7 +53,8 @@ export async function runOfflineEvals(): Promise<EvalResults> {
   add("XBRL extraction", "Restated FY2023 revenue uses the later filing", "0000000001-25-000010", rev.get(2023)?.accession, rev.get(2023)?.accession === "0000000001-25-000010");
   add("XBRL extraction", "Old concept used for FY2021", "us-gaap:SalesRevenueNet", rev.get(2021)?.concept, rev.get(2021)?.concept === "us-gaap:SalesRevenueNet");
   const assets = annualSeries(facts, "totalAssets", "0000000001");
-  add("XBRL extraction", "10-Q balance sheet not read as a year end", "2 years", `${assets.size} years`, assets.size === 2);
+  const qEnd = [...assets.values()].some((o) => o.end === "2026-09-30");
+  add("XBRL extraction", "10-Q balance sheet not read as a year end", "no FY2026 year end", qEnd ? "read 2026-09-30 as a year end" : `${assets.size} year ends, none from the 10-Q`, !qEnd && assets.size === 5);
   const q = quarterlySeries(facts, "revenue", "0000000001");
   const q4 = q.find((x) => x.end === "2025-12-31");
   add("XBRL extraction", "Q4 FY2025 revenue derived as FY minus 9 months", G.q4fy2025Revenue, q4?.value, close(q4?.value, G.q4fy2025Revenue));
@@ -66,6 +67,7 @@ export async function runOfflineEvals(): Promise<EvalResults> {
   add("XBRL extraction", "Liabilities derived from liabilities and equity", G.totalLiabilities2025, last.totalLiabilities, close(last.totalLiabilities, G.totalLiabilities2025));
   add("XBRL extraction", "Trailing twelve months revenue", G.ttmRevenue, fin.ttm.revenue?.value, close(fin.ttm.revenue?.value as number, G.ttmRevenue));
   add("XBRL extraction", "Trailing twelve months net income", G.ttmNetIncome, fin.ttm.netIncome?.value, close(fin.ttm.netIncome?.value as number, G.ttmNetIncome));
+  add("XBRL extraction", "Five full years of statements", "5 years with net income and equity", `${fin.annual.filter((a) => a.netIncome !== undefined && a.equity !== undefined).length} years`, fin.annual.filter((a) => a.netIncome !== undefined && a.equity !== undefined).length === 5);
   add("XBRL extraction", "Latest shares outstanding from the cover page", G.sharesOutstanding, fin.sharesOutstanding?.value, fin.sharesOutstanding?.value === G.sharesOutstanding);
 
   // Ratio maths
@@ -118,12 +120,20 @@ export async function runOfflineEvals(): Promise<EvalResults> {
   const allSourced = report.facts.every((f) => f.source.kind === "computed" ? (f.source.inputs?.length ?? 0) > 0 : Boolean(f.source.url));
   add("End-to-end", "Every fact has a link or a formula", "all", allSourced ? "all" : "some missing", allSourced);
 
+  for (const t of ["BETA", "GAMMA", "DELTA"]) {
+    const r = await runResearch(t, () => {}, { sources: fixtureSources, useLlm: false, peerTickers: ["ACME"] });
+    add("End-to-end", `Template note for ${t} passes its fact-check`, "100", r.check.score, r.check.score === 100 && r.check.issues.length === 0);
+  }
+
   // Fact-checker: adversarial mutations on the correct note
   const adv = adversarial(report);
   add("Fact-checker", "Correct note has no issues", "0 issues", `${report.check.issues.length} issues`, report.check.issues.length === 0);
   add("Fact-checker", "Planted wrong figures are caught", `${adv.mutations} of ${adv.mutations}`, `${adv.caught} of ${adv.mutations}`, adv.caught === adv.mutations && adv.mutations > 0);
   add("Fact-checker", "Honest rounding is not flagged", "0 false alarms", `${adv.falseAlarms} false alarms in ${adv.roundingVariants} variants`, adv.falseAlarms === 0);
   const fake = checkNote(withText(report.note, "Revenue reached $1.50B [F999]."), checkCtx(report));
+  const ppFact = report.facts.find((f) => f.key === "ACME.ratio.operatingMarginChange.FY2025")!;
+  const pp = checkNote(withText(report.note, `Operating margin rose 2.5 percentage points [${ppFact.id}].`), checkCtx(report));
+  add("Fact-checker", "Margin change in percentage points", "accepted", pp.issues.length ? pp.issues[0].message : "accepted", pp.issues.length === 0 && pp.numbersVerified === 1);
   add("Fact-checker", "Citation to a source that does not exist", "flagged", fake.issues.some((i) => i.message.includes("F999")) ? "flagged" : "missed", fake.issues.some((i) => i.message.includes("F999")));
   const uncited = checkNote(withText(report.note, "Revenue reached $1.50B."), checkCtx(report));
   add("Fact-checker", "Figure with no citation", "flagged", uncited.issues.some((i) => i.message.includes("no citation")) ? "flagged" : "missed", uncited.issues.some((i) => i.message.includes("no citation")));

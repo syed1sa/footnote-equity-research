@@ -7,7 +7,7 @@ import { ReportView } from "./ReportView";
 
 const fresh = () => Object.fromEntries(AGENT_ORDER.map((a) => [a.id, { status: "waiting", logs: [] }])) as unknown as Record<AgentId, AgentState>;
 
-export function ResearchRunner({ ticker }: { ticker: string }) {
+export function ResearchRunner({ ticker, demo = false }: { ticker: string; demo?: boolean }) {
   const [agents, setAgents] = useState(fresh);
   const [report, setReport] = useState<ResearchReport>();
   const [error, setError] = useState<string>();
@@ -27,7 +27,7 @@ export function ResearchRunner({ ticker }: { ticker: string }) {
       const res = await fetch("/api/research", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-access-code": localStorage.getItem("accessCode") ?? "" },
-        body: JSON.stringify({ query: ticker }),
+        body: JSON.stringify(demo ? { demo: true } : { query: ticker }),
       });
       if (res.status === 401) {
         setNeedCode(true);
@@ -63,7 +63,7 @@ export function ResearchRunner({ ticker }: { ticker: string }) {
     } finally {
       clearInterval(tick);
     }
-  }, [ticker]);
+  }, [ticker, demo]);
 
   useEffect(() => {
     if (started.current) return;

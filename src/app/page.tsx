@@ -50,6 +50,14 @@ export default function Home() {
               </Link>
             ))}
           </div>
+          <div className="mt-6 flex flex-wrap justify-center gap-3 text-sm">
+            <Link href="/demo" className="rounded-lg border border-ink-900 px-4 py-2 font-medium text-ink-900 transition hover:bg-ink-900 hover:text-white">
+              Watch a demo run, no keys needed
+            </Link>
+            <Link href="/open" className="rounded-lg px-4 py-2 text-ink-700 hover:text-ink-950">
+              Open a saved report
+            </Link>
+          </div>
           <p className="mt-6 text-xs text-ink-500">
             Covers US-listed companies that file with the SEC and report in US dollars. Pakistan Stock Exchange support is planned.
           </p>

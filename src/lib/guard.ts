@@ -3,9 +3,9 @@
 
 const hits = new Map<string, number[]>();
 
-export function checkAccess(req: Request): { ok: true } | { ok: false; status: number; message: string } {
+export function checkAccess(req: Request, opts: { requireCode?: boolean } = {}): { ok: true } | { ok: false; status: number; message: string } {
   const code = process.env.ACCESS_CODE;
-  if (code && req.headers.get("x-access-code") !== code) {
+  if (code && opts.requireCode !== false && req.headers.get("x-access-code") !== code) {
     return { ok: false, status: 401, message: "This deployment needs an access code." };
   }
   const limit = Number(process.env.RATE_LIMIT_PER_HOUR || 20);

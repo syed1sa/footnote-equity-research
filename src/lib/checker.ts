@@ -36,7 +36,7 @@ function scrub(text: string): string {
 
 export function extractNumbers(text: string): ParsedNumber[] {
   const out: ParsedNumber[] = [];
-  const re = /(-|−)?(\$)?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\s*(trillion|billion|million|thousand|bn|mn|[TBMK](?![a-z]))?\s*(%|percent\b|x\b|times\b)?/gi;
+  const re = /(-|−)?(\$)?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\s*(trillion|billion|million|thousand|bn|mn|[TBMK](?![a-z]))?\s*(%\s*points?\b|%|percentage points?\b|pp\b|points?\b|percent\b|x\b|times\b)?/gi;
   for (const m of scrub(text).matchAll(re)) {
     const [raw, neg, dollar, intPart, dec, scaleWord, suffix] = m;
     const decimals = dec ? dec.length : 0;
@@ -46,7 +46,7 @@ export function extractNumbers(text: string): ParsedNumber[] {
     const step = Math.pow(10, -decimals);
     let kind: ParsedNumber["kind"];
     const sfx = suffix?.toLowerCase();
-    if (sfx === "%" || sfx === "percent") kind = "percent";
+    if (sfx && (sfx.startsWith("%") || sfx.startsWith("percent") || sfx === "pp" || sfx.startsWith("point"))) kind = "percent";
     else if (sfx === "x" || sfx === "times") kind = "multiple";
     else if (dollar) kind = "money";
     else if (scaleWord) kind = "quantity";
@@ -167,10 +167,15 @@ export function checkNote(note: ResearchNote, ctx: CheckContext): CheckReport {
           continue;
         }
         if (!cites.length) continue; // Already reported as uncited.
-        const elsewhere = ctx.facts.find((f) => numberMatchesFact(n, f));
+        const elsewhere = ctx.facts.filter((f) => numberMatchesFact(n, f)).slice(0, 3);
         issues.push(
-          elsewhere
-            ? { severity: "warning", sectionId: block.sectionId, message: `${n.raw} matches ${elsewhere.id} (${elsewhere.label}, ${elsewhere.period ?? ""}), which this sentence does not cite.`, excerpt: sentence }
+          elsewhere.length
+            ? {
+                severity: "warning",
+                sectionId: block.sectionId,
+                message: `${n.raw} is not in the cited source but matches ${elsewhere.map((f) => `${f.id} (${f.label}${f.period ? `, ${f.period}` : ""})`).join(" or ")}.`,
+                excerpt: sentence,
+              }
             : { severity: "error", sectionId: block.sectionId, message: `${n.raw} does not match any cited source.`, excerpt: sentence },
         );
       }

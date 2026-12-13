@@ -15,7 +15,8 @@ import {
   YAxis,
 } from "recharts";
 import { formatMoney } from "@/lib/facts";
-import type { AnnualRow, PricePoint } from "@/lib/types";
+import { Cell } from "recharts";
+import type { AnnualRow, PricePoint, QuarterRow } from "@/lib/types";
 
 const AXIS = { fontSize: 11, fill: "#6b7280" };
 const GRID = "#e5e7eb";
@@ -83,6 +84,32 @@ export function MarginChart({ annual }: { annual: AnnualRow[] }) {
         <Line dataKey="Operating" stroke="#3b82f6" strokeWidth={2} dot={{ r: 2.5 }} connectNulls isAnimationActive={false} />
         <Line dataKey="Net" stroke="#10b981" strokeWidth={2} dot={{ r: 2.5 }} connectNulls isAnimationActive={false} />
       </LineChart>
+    </ResponsiveContainer>
+  );
+}
+
+export function QuarterChart({ quarters }: { quarters: QuarterRow[] }) {
+  if (!quarters.length) return <Empty text="No quarterly data" />;
+  const data = quarters.map((q) => ({ q: q.label.replace(" FY", " ’").replace(/’(\d\d)(\d\d)/, "’$2"), Revenue: q.revenue, "Net income": q.netIncome, derived: q.derived }));
+  return (
+    <ResponsiveContainer width="100%" height={240}>
+      <BarChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }} barGap={2}>
+        <CartesianGrid stroke={GRID} vertical={false} />
+        <XAxis dataKey="q" tick={AXIS} axisLine={false} tickLine={false} interval={0} />
+        <YAxis tick={AXIS} width={56} axisLine={false} tickLine={false} tickFormatter={(v: number) => formatMoney(v).replace(".00", "")} />
+        <Tooltip formatter={(v, n) => [formatMoney(Number(v)), n]} contentStyle={{ fontSize: 12, borderRadius: 8 }} />
+        <Legend wrapperStyle={{ fontSize: 11 }} iconType="circle" iconSize={8} />
+        <Bar dataKey="Revenue" fill="#1f2937" radius={[3, 3, 0, 0]}>
+          {data.map((d, i) => (
+            <Cell key={i} fill={d.derived ? "#6b7280" : "#1f2937"} />
+          ))}
+        </Bar>
+        <Bar dataKey="Net income" fill="#3b82f6" radius={[3, 3, 0, 0]}>
+          {data.map((d, i) => (
+            <Cell key={i} fill={d.derived ? "#93c5fd" : "#3b82f6"} />
+          ))}
+        </Bar>
+      </BarChart>
     </ResponsiveContainer>
   );
 }

@@ -54,6 +54,21 @@ export function toMarkdown(r: ResearchReport): string {
   return lines.join("\n");
 }
 
+/** The full fact ledger as CSV, for spreadsheets and notebooks. */
+export function toCsv(r: ResearchReport): string {
+  const esc = (v: unknown) => {
+    const t = v === undefined || v === null ? "" : String(v);
+    return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  };
+  const head = ["id", "key", "label", "period", "value", "unit", "source_kind", "provider", "form", "accession", "filed", "concept", "formula", "inputs", "url"];
+  const rows = r.facts.map((f) =>
+    [f.id, f.key, f.label, f.period, f.value, f.unit, f.source.kind, f.source.provider, f.source.form, f.source.accession, f.source.filed, f.source.concept, f.source.formula, f.source.inputs?.join(" "), f.source.url]
+      .map(esc)
+      .join(","),
+  );
+  return [head.join(","), ...rows].join("\n") + "\n";
+}
+
 export function download(name: string, body: string, type: string) {
   const blob = new Blob([body], { type });
   const a = document.createElement("a");

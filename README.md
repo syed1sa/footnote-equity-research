@@ -15,19 +15,51 @@ Name a US-listed company. Eight agents read its SEC filings, prices, news and pe
 7. **Writer agent** (Claude) writes the note from a numbered fact ledger and must cite an id after every figure. Output is constrained to a JSON schema.
 8. **Fact-checker** (deterministic code) parses every figure in the draft, matches it to the cited fact at the precision shown, and sends errors back to the writer for one revision.
 
-The report page shows the note with citations, KPI cards, price, income and margin charts, five years of statements, a peer table, triaged news, the full fact ledger, and the fact-check score. It exports to Markdown (citations become footnotes), JSON, or PDF via print.
+The report page shows the note with citations, KPI cards, price, annual, quarterly and margin charts, five years of statements, a peer table with peer medians, triaged news, the full fact ledger, and the fact-check score. It exports to Markdown (citations become footnotes), JSON, a CSV of the fact ledger, or PDF via print. A saved JSON report can be reopened at `/open` without running the agents again.
 
 Without an Anthropic key the app still runs end to end, using a template writer that only states ledger facts.
 
-## Quick start
+## Run it on your laptop (Windows)
 
-```bash
-npm install
-cp .env.example .env.local     # then fill in SEC_USER_AGENT at least
-npm run dev                    # http://localhost:3000
-```
+You need **Node.js 20 or newer** (22 LTS recommended, from nodejs.org) and **Git**. Check with `node -v` and `git -v` in PowerShell.
 
-Open `/demo` for a full report on a made-up test company that needs no internet or keys.
+1. **Get the code.** Once it is on GitHub:
+   ```powershell
+   cd "$HOME\Desktop\Claude Code"
+   git clone https://github.com/syed1sa/footnote-equity-research.git
+   cd footnote-equity-research
+   ```
+   Until then, copy the `equity-analyst` folder onto the laptop and `cd` into it.
+2. **Install packages** (about a minute):
+   ```powershell
+   npm install
+   ```
+3. **Add your settings.** Copy the template, then open `.env.local` in Notepad or VS Code and fill in at least `SEC_USER_AGENT`:
+   ```powershell
+   copy .env.example .env.local
+   notepad .env.local
+   ```
+4. **Start it:**
+   ```powershell
+   npm run dev
+   ```
+   Open http://localhost:3000. Try http://localhost:3000/demo first: it runs the whole pipeline on built-in test companies with no internet or keys, so it works anywhere, including on a slow connection.
+5. **Check everything still passes** after any change:
+   ```powershell
+   npm run check
+   ```
+
+On macOS or Linux the steps are the same; use `cp` instead of `copy`.
+
+### If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| "data.sec.gov answered HTTP 403" | Set `SEC_USER_AGENT` to a name and real email, then restart `npm run dev`. |
+| No price chart, no P/E | Stooq did not answer. Add a free `TIINGO_API_KEY`. |
+| "template writer (no AI key set)" | Add `ANTHROPIC_API_KEY` to get the AI-written note. |
+| "Port 3000 is in use" | Run `npm run dev -- -p 3001` and open port 3001. |
+| Changes to `.env.local` ignored | Stop the server (Ctrl+C) and start it again. |
 
 ## Environment variables
 
@@ -48,7 +80,8 @@ Open `/demo` for a full report on a made-up test company that needs no internet 
 ## Tests and accuracy
 
 ```bash
-npm test          # 55 unit and evaluation tests (offline)
+npm run check     # type check, all tests and the offline evaluation suite
+npm test          # 84 unit and evaluation tests (offline)
 npm run eval      # offline evaluation suite; writes src/data/eval-results.json for the /evals page
 npm run eval:live # accounting identity checks on 12 real companies; needs internet and SEC_USER_AGENT
 ```
@@ -61,7 +94,7 @@ The live checks need no hand-written answers: they test that extracted figures o
 
 1. Import the GitHub repository in Vercel (framework preset: Next.js).
 2. Add the environment variables above. Set `ACCESS_CODE` if the URL will be shared.
-3. Deploy. The research function streams for up to 300 seconds (`maxDuration` in `src/app/api/research/route.ts`); a report usually takes 30 to 90 seconds. On the Hobby plan this needs Fluid compute, which is on by default for new projects.
+3. Deploy. The demo at `/demo` needs no access code or keys, so it is safe to share. The research function streams for up to 300 seconds (`maxDuration` in `src/app/api/research/route.ts`); a report usually takes 30 to 90 seconds. On the Hobby plan this needs Fluid compute, which is on by default for new projects.
 
 ## Project layout
 

@@ -38,6 +38,8 @@ export interface PipelineOptions {
   maxPeers?: number;
   /** Use these peer tickers instead of the curated list or the model's suggestions. */
   peerTickers?: string[];
+  /** Extra pause after each agent, used only by the demo so the steps are visible. */
+  paceMs?: number;
 }
 
 type Emit = (e: PipelineEvent) => void;
@@ -56,6 +58,7 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
     emit({ type: "agent", agent, status: "running" });
     try {
       const r = await fn();
+      if (opts.paceMs) await new Promise((res) => setTimeout(res, opts.paceMs));
       emit({ type: "agent", agent, status: "done", message: doneMsg?.(r), ms: Date.now() - t0 });
       return r;
     } catch (e) {
@@ -151,6 +154,7 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
     ),
   ]);
   newsItems = triaged.slice(0, 12);
+  addPeerMedians(store, profile.ticker, peers, fin, market);
   const lastRow = fin.annual[fin.annual.length - 1];
   const subject: PeerRow = {
     ticker: profile.ticker,
@@ -235,6 +239,7 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
     profile,
     facts: store.all(),
     annual: fin.annual,
+    quarters: fin.quarterRows,
     prices: priceData ? lastNDays(priceData.points, 730) : [],
     news: newsItems,
     peers: [subject, ...peers],
@@ -246,6 +251,47 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
   };
   emit({ type: "result", report });
   return report;
+}
+
+const median = (xs: number[]) => {
+  const v = [...xs].sort((a, b) => a - b);
+  const m = Math.floor(v.length / 2);
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+};
+
+/** Peer medians as computed facts, so the writer can say "a premium to peers" with a citation. */
+export function addPeerMedians(store: FactStore, ticker: string, peers: PeerRow[], fin: Financials, market: MarketFacts) {
+  const metrics: { key: keyof PeerRow & string; label: string; unit: "percent" | "x"; subject?: Fact }[] = [
+    { key: "pe", label: "Peer median P/E", unit: "x", subject: market.pe },
+    { key: "ps", label: "Peer median P/S", unit: "x", subject: market.ps },
+    { key: "operatingMargin", label: "Peer median operating margin", unit: "percent", subject: fin.ratios.operatingMargin },
+    { key: "grossMargin", label: "Peer median gross margin", unit: "percent", subject: fin.ratios.grossMargin },
+    { key: "revenueGrowth", label: "Peer median revenue growth", unit: "percent", subject: fin.ratios.revenueGrowth },
+  ];
+  for (const m of metrics) {
+    const rows = peers.filter((p) => typeof p[m.key] === "number" && p.factIds[m.key]);
+    if (rows.length < 2) continue;
+    const med = store.addComputed(
+      `${ticker}.peerMedian.${m.key}`,
+      m.label,
+      median(rows.map((p) => p[m.key] as number)),
+      m.unit,
+      `median across ${rows.map((p) => p.ticker).join(", ")}`,
+      rows.map((p) => p.factIds[m.key]),
+      "latest fiscal year",
+    );
+    if (m.unit === "x" && med && m.subject) {
+      store.addComputed(
+        `${ticker}.peerPremium.${m.key}`,
+        `${m.key === "pe" ? "P/E" : "P/S"} premium or discount to the peer median`,
+        (m.subject.value as number) / (med.value as number) - 1,
+        "percent",
+        "subject multiple / peer median - 1",
+        [m.subject, med],
+        "latest",
+      );
+    }
+  }
 }
 
 function pickFilings(profile: CompanyProfile) {

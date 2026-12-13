@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-12T15:00:06.964Z",
+  "generatedAt": "2026-12-13T12:21:06.813Z",
   "totals": {
-    "cases": 45,
-    "passed": 45
+    "cases": 50,
+    "passed": 50
   },
   "groups": [
     {
       "name": "XBRL extraction",
       "description": "Reading the right figure from SEC XBRL data, including restatements, renamed concepts and quarter-only disclosures.",
-      "cases": 15,
-      "passed": 15
+      "cases": 16,
+      "passed": 16
     },
     {
       "name": "Ratio maths",
@@ -26,19 +26,19 @@
     {
       "name": "Fact-checker",
       "description": "The checker must pass a correct note, catch planted errors, and accept honest rounding.",
-      "cases": 6,
-      "passed": 6
+      "cases": 7,
+      "passed": 7
     },
     {
       "name": "End-to-end",
       "description": "The whole pipeline on offline data, with no AI key, from ticker to checked note.",
-      "cases": 4,
-      "passed": 4
+      "cases": 7,
+      "passed": 7
     }
   ],
   "adversarial": {
-    "mutations": 27,
-    "caught": 27,
+    "mutations": 30,
+    "caught": 30,
     "falseAlarms": 0,
     "roundingVariants": 5
   },
@@ -95,8 +95,8 @@
     {
       "group": "XBRL extraction",
       "name": "10-Q balance sheet not read as a year end",
-      "expected": "2 years",
-      "actual": "2 years",
+      "expected": "no FY2026 year end",
+      "actual": "5 year ends, none from the 10-Q",
       "pass": true
     },
     {
@@ -139,6 +139,13 @@
       "name": "Trailing twelve months net income",
       "expected": "4.3500e+8",
       "actual": "4.3500e+8",
+      "pass": true
+    },
+    {
+      "group": "XBRL extraction",
+      "name": "Five full years of statements",
+      "expected": "5 years with net income and equity",
+      "actual": "5 years",
       "pass": true
     },
     {
@@ -317,6 +324,27 @@
       "pass": true
     },
     {
+      "group": "End-to-end",
+      "name": "Template note for BETA passes its fact-check",
+      "expected": "100",
+      "actual": "100",
+      "pass": true
+    },
+    {
+      "group": "End-to-end",
+      "name": "Template note for GAMMA passes its fact-check",
+      "expected": "100",
+      "actual": "100",
+      "pass": true
+    },
+    {
+      "group": "End-to-end",
+      "name": "Template note for DELTA passes its fact-check",
+      "expected": "100",
+      "actual": "100",
+      "pass": true
+    },
+    {
       "group": "Fact-checker",
       "name": "Correct note has no issues",
       "expected": "0 issues",
@@ -326,8 +354,8 @@
     {
       "group": "Fact-checker",
       "name": "Planted wrong figures are caught",
-      "expected": "27 of 27",
-      "actual": "27 of 27",
+      "expected": "30 of 30",
+      "actual": "30 of 30",
       "pass": true
     },
     {
@@ -335,6 +363,13 @@
       "name": "Honest rounding is not flagged",
       "expected": "0 false alarms",
       "actual": "0 false alarms in 5 variants",
+      "pass": true
+    },
+    {
+      "group": "Fact-checker",
+      "name": "Margin change in percentage points",
+      "expected": "accepted",
+      "actual": "accepted",
       "pass": true
     },
     {
@@ -354,8 +389,8 @@
     {
       "group": "Fact-checker",
       "name": "Right figure, wrong citation",
-      "expected": "warns and points to F17",
-      "actual": "$360.0M matches F17 (Net income, FY2025), which this sentence does not cite.",
+      "expected": "warns and points to F80",
+      "actual": "$360.0M is not in the cited source but matches F2 (Cost of revenue, FY2021) or F80 (Net income, FY2025) or F111 (Revenue, Q2 FY2025).",
       "pass": true
     }
   ]

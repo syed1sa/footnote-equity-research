@@ -83,6 +83,16 @@ export interface AnnualRow {
   factIds: Partial<Record<keyof Omit<AnnualRow, "fy" | "periodEnd" | "factIds">, string>>;
 }
 
+export interface QuarterRow {
+  label: string;
+  end: string;
+  revenue?: number;
+  netIncome?: number;
+  /** True when the quarter was derived as the full year minus nine months. */
+  derived?: boolean;
+  factIds: { revenue?: string; netIncome?: string };
+}
+
 export interface PricePoint {
   date: string;
   close: number;
@@ -160,6 +170,7 @@ export interface ResearchReport {
   profile: CompanyProfile;
   facts: Fact[];
   annual: AnnualRow[];
+  quarters: QuarterRow[];
   prices: PricePoint[];
   news: NewsItem[];
   peers: PeerRow[];

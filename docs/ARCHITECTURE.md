@@ -86,7 +86,7 @@ The system prompt requires a citation after every figure, figures copied exactly
 
 1. Splits the note into sentences (abbreviation-aware).
 2. Removes things that contain digits but are not figures: citations, dates, fiscal labels, years, "52-week".
-3. Parses every remaining figure: `$130.5B`, `55.3%`, `45.2x`, `2.4 billion`, `$3.60`. Bare whole numbers are not checked.
+3. Parses every remaining figure: `$130.5B`, `55.3%`, `45.2x`, `2.4 billion`, `$3.60`, `2.5 percentage points`. Bare whole numbers are not checked.
 4. Converts each to base units and compares it with the facts cited in the same sentence, with a tolerance of half the last displayed digit. `$130.5B` matches 130,497,000,000; `$131.5B` does not.
 5. Flags: figures that match nothing (error), figures that match a fact the sentence does not cite (warning, with the right id), citations that point nowhere (error), sentences with figures but no citation (error).
 6. Scores the note: 50% figures verified, 30% citations valid, 20% sentence coverage.
@@ -95,8 +95,8 @@ If there are errors, the issues go back to the writer for one revision, and the 
 
 ## Evaluation
 
-- `src/lib/evals/fixtures.ts`: a made-up company in exact SEC format, with hand-worked answers and real-world traps.
-- `src/lib/evals/cases.ts`: 45 cases across extraction, ratio maths, market maths, the fact-checker and an end-to-end run. The adversarial test mutates every figure in a correct note one at a time and counts how many the checker catches, and tests that rounding is not flagged.
+- `src/lib/evals/fixtures.ts`: a made-up company (ACME, five full years) in exact SEC format, with hand-worked answers and real-world traps, plus three peers with different profiles: a slow grower (BETA), a loss-making hypergrowth company (GAMMA) and a large incumbent (DELTA). `/demo` replays the full pipeline on these.
+- `src/lib/evals/cases.ts`: 50 cases across extraction, ratio maths, market maths, the fact-checker and an end-to-end run. The adversarial test mutates every figure in a correct note one at a time and counts how many the checker catches, and tests that rounding is not flagged.
 - `src/lib/evals/live.ts`: accounting identities on 12 real companies.
 
 ## Safety for a public deployment
@@ -118,6 +118,5 @@ PSX companies do not file XBRL with a public API, so the filings agent needs a d
 ## Possible next steps
 
 - Saved, shareable reports in Supabase (store the report JSON by id).
-- Quarterly charts and a TTM statements table.
 - Segment revenue from XBRL dimensions.
 - A model-based second reviewer for qualitative claims, alongside the code checker.

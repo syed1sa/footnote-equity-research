@@ -8,7 +8,7 @@ import {
   type Observation,
   type QuarterObs,
 } from "../sec/xbrl";
-import type { AnnualRow, Fact, Unit } from "../types";
+import type { AnnualRow, Fact, QuarterRow, Unit } from "../types";
 import { cagr, growth, isNum, returnOnAverage, safeDiv, trailingFour } from "./math";
 
 const LABELS: Record<LineItem, string> = {
@@ -80,6 +80,8 @@ export interface Financials {
   ttm: { revenue?: Fact; netIncome?: Fact };
   sharesOutstanding?: Fact;
   ratios: Record<string, Fact | undefined>;
+  /** The last eight quarters as cited rows (subject company only). */
+  quarterRows: QuarterRow[];
 }
 
 /**
@@ -196,7 +198,21 @@ export function buildFinancials(
       }, `as of ${so.end}`)
     : undefined;
 
-  return { annual, quarters, ttm, sharesOutstanding, ratios: computeRatios(annual, ticker, store, kp) };
+  const quarterRows: QuarterRow[] = [];
+  if (!kp) {
+    const ends = [...new Set([...quarters.revenue, ...quarters.netIncome].map((q) => q.end))].sort().slice(-8);
+    for (const end of ends) {
+      const r = quarters.revenue.find((q) => q.end === end);
+      const n = quarters.netIncome.find((q) => q.end === end);
+      const label = (r ?? n)!.label;
+      const period = (q: QuarterObs) => q.label + (q.derived ? " (derived)" : "");
+      const rf = r ? addObservation(store, ticker, r, period(r), kp) : undefined;
+      const nf = n ? addObservation(store, ticker, n, period(n), kp) : undefined;
+      quarterRows.push({ label, end, revenue: r?.value, netIncome: n?.value, derived: Boolean(r?.derived || n?.derived), factIds: { revenue: rf?.id, netIncome: nf?.id } });
+    }
+  }
+
+  return { annual, quarters, ttm, sharesOutstanding, ratios: computeRatios(annual, ticker, store, kp), quarterRows };
 }
 
 /** Ratios for the latest fiscal year, each stored as a computed fact. */
@@ -226,6 +242,15 @@ export function computeRatios(annual: AnnualRow[], ticker: string, store: FactSt
   out.roa = store.addComputed(k("roa"), "Return on average assets", returnOnAverage(cur.netIncome, cur.totalAssets, prev?.totalAssets), "percent", "net income / average of opening and closing total assets", [id.netIncome, id.totalAssets, prev?.factIds.totalAssets], p);
   out.currentRatio = store.addComputed(k("currentRatio"), "Current ratio", safeDiv(cur.currentAssets, cur.currentLiabilities), "ratio", "current assets / current liabilities", [id.currentAssets, id.currentLiabilities], p);
   out.debtToEquity = store.addComputed(k("debtToEquity"), "Long-term debt to equity", safeDiv(cur.longTermDebt, cur.equity), "ratio", "long-term debt / shareholders' equity", [id.longTermDebt, id.equity], p);
+  if (prev) {
+    const pp = `FY${prev.fy}`;
+    const kPrev = (name: string) => `${kp}${ticker}.ratio.${name}.${pp}`;
+    const opPrev = store.addComputed(kPrev("operatingMargin"), "Operating margin", safeDiv(prev.operatingIncome, prev.revenue), "percent", "operating income / revenue", [prev.factIds.operatingIncome, prev.factIds.revenue], pp);
+    const gmPrev = store.addComputed(kPrev("grossMargin"), "Gross margin", safeDiv(prev.grossProfit, prev.revenue), "percent", "gross profit / revenue", [prev.factIds.grossProfit, prev.factIds.revenue], pp);
+    const diff = (a?: Fact, b?: Fact) => (a && b ? (a.value as number) - (b.value as number) : undefined);
+    out.operatingMarginChange = store.addComputed(k("operatingMarginChange"), "Change in operating margin (percentage points)", diff(out.operatingMargin, opPrev), "percent", "operating margin - prior operating margin", [out.operatingMargin, opPrev], `FY${prev.fy} to FY${cur.fy}`);
+    out.grossMarginChange = store.addComputed(k("grossMarginChange"), "Change in gross margin (percentage points)", diff(out.grossMargin, gmPrev), "percent", "gross margin - prior gross margin", [out.grossMargin, gmPrev], `FY${prev.fy} to FY${cur.fy}`);
+  }
   out.liabilitiesToAssets = store.addComputed(k("liabilitiesToAssets"), "Liabilities to assets", safeDiv(cur.totalLiabilities, cur.totalAssets), "percent", "total liabilities / total assets", [id.totalLiabilities, id.totalAssets], p);
   return out;
 }
