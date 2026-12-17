@@ -41,9 +41,29 @@ export function parseStooqCsv(csv: string): PricePoint[] {
   return clean(lines.map((l) => l.split(",")).map((c) => ({ date: c[di], close: Number(c[ci]) })));
 }
 
+/** Yahoo Finance chart API: parallel arrays of timestamps and (adjusted) closes. */
+export function parseYahooChart(body: unknown): PricePoint[] {
+  type Chart = {
+    chart?: {
+      result?: {
+        timestamp?: number[];
+        indicators?: { quote?: { close?: (number | null)[] }[]; adjclose?: { adjclose?: (number | null)[] }[] };
+      }[];
+    };
+  };
+  const r = (body as Chart)?.chart?.result?.[0];
+  const ts = r?.timestamp ?? [];
+  const closes = r?.indicators?.adjclose?.[0]?.adjclose ?? r?.indicators?.quote?.[0]?.close ?? [];
+  return clean(ts.map((t, i) => ({ date: new Date(t * 1000).toISOString().slice(0, 10), close: Number(closes[i] ?? NaN) })));
+}
+
+/** Stooq answers with an HTML page instead of CSV when it wants an API key (since early 2026). */
+export const looksLikeHtml = (text: string) => /^\s*</.test(text);
+
 /**
- * Daily closes for about the last two years. Tries the configured provider
- * first (Tiingo, then FMP), then Stooq, which needs no key.
+ * Daily closes for about the last two years. Tries the keyed providers first
+ * (Tiingo, then FMP, then Stooq with a key), then Yahoo Finance's public chart
+ * feed, then Stooq without a key. Tiingo's free key is the dependable choice.
  */
 export async function loadPrices(ticker: string): Promise<PriceResult | undefined> {
   const t = ticker.toUpperCase();
@@ -74,14 +94,43 @@ export async function loadPrices(ticker: string): Promise<PriceResult | undefine
     }
   }
 
-  const stooq = `https://stooq.com/q/d/l/?s=${encodeURIComponent(t.toLowerCase().replace(".", "-"))}.us&i=d&d1=${isoDaysAgo(800).replace(/-/g, "")}`;
+  const stooqKey = process.env.STOOQ_API_KEY ? `&apikey=${encodeURIComponent(process.env.STOOQ_API_KEY)}` : "";
+  const stooqSymbol = `${t.toLowerCase().replace(".", "-")}.us`;
+  const tryStooq = async () => {
+    const stooq = `https://stooq.com/q/d/l/?s=${encodeURIComponent(stooqSymbol)}&i=d&d1=${isoDaysAgo(800).replace(/-/g, "")}${stooqKey}`;
+    try {
+      const csv = await fetchCached<string>(stooq, { as: "text", revalidate: 3600 });
+      if (looksLikeHtml(csv)) {
+        errors.push("Stooq: answered with a web page instead of prices (it now asks for an API key)");
+        return undefined;
+      }
+      const points = parseStooqCsv(csv);
+      if (points.length) return { provider: "Stooq", url: `https://stooq.com/q/?s=${stooqSymbol}`, points };
+      errors.push("Stooq: no rows");
+    } catch (e) {
+      errors.push(`Stooq: ${(e as Error).message}`);
+    }
+    return undefined;
+  };
+
+  if (stooqKey) {
+    const r = await tryStooq();
+    if (r) return r;
+  }
+
+  const yahoo = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(t.replace(".", "-"))}?range=2y&interval=1d&events=div%2Csplit`;
   try {
-    const csv = await fetchCached<string>(stooq, { as: "text", revalidate: 3600 });
-    const points = parseStooqCsv(csv);
-    if (points.length) return { provider: "Stooq", url: `https://stooq.com/q/?s=${t.toLowerCase()}.us`, points };
-    errors.push("Stooq: no rows");
+    const body = await fetchCached(yahoo, { revalidate: 3600, headers: { "User-Agent": "Mozilla/5.0 (compatible; Footnote research app)", Accept: "application/json" } });
+    const points = parseYahooChart(body);
+    if (points.length) return { provider: "Yahoo Finance", url: `https://finance.yahoo.com/quote/${t.replace(".", "-")}/history`, points };
+    errors.push("Yahoo: no rows");
   } catch (e) {
-    errors.push(`Stooq: ${(e as Error).message}`);
+    errors.push(`Yahoo: ${(e as Error).message}`);
+  }
+
+  if (!stooqKey) {
+    const r = await tryStooq();
+    if (r) return r;
   }
 
   if (errors.length) console.warn(`[prices] ${t}: ${errors.join("; ")}`);

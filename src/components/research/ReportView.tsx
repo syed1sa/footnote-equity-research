@@ -7,6 +7,8 @@ import type { AgentId, Fact, ResearchReport } from "@/lib/types";
 import { AgentPanel, type AgentState } from "./AgentPanel";
 import { IncomeChart, MarginChart, PriceChart, QuarterChart } from "./Charts";
 import { SourceDrawer, type Lookup } from "./SourceDrawer";
+import { ValuationLab } from "./ValuationLab";
+import { QualityCard } from "./QualityCard";
 
 const CITE = /\[((?:[FNS]\d+)(?:\s*,\s*[FNS]\d+)*)\]/g;
 
@@ -173,6 +175,9 @@ export function ReportView({ report, agents, onRerun }: { report: ResearchReport
               </div>
             </div>
           </div>
+
+          {report.valuation && <ValuationLab v={report.valuation} onCite={setOpen} />}
+          {report.quality && <QualityCard q={report.quality} facts={lookup.facts} onCite={setOpen} />}
 
           {/* Statements */}
           <div className="card overflow-x-auto p-5">

@@ -36,12 +36,12 @@ export default function HowItWorks() {
         <Arrow />
         <div className="grid gap-3 sm:grid-cols-3">
           <Box title="2. Filings agent" tone="code">SEC XBRL company facts → annual and quarterly statements, with restatements and renamed concepts handled.</Box>
-          <Box title="3. Market agent" tone="code">Two years of daily closing prices from Tiingo, FMP or Stooq.</Box>
+          <Box title="3. Market agent" tone="code">Two years of daily closing prices from Tiingo, FMP or Stooq, else Yahoo Finance's public chart feed.</Box>
           <Box title="4. News agent" tone="ai">Last 30 days of headlines; a fast model rates relevance, sentiment and materiality.</Box>
         </div>
         <Arrow />
         <div className="grid gap-3 sm:grid-cols-2">
-          <Box title="5. Financials agent" tone="code">Margins, growth, returns, liquidity, leverage, market cap, P/E, P/S, FCF yield, volatility, drawdown.</Box>
+          <Box title="5. Financials agent" tone="code">Margins, growth, returns, liquidity, leverage, market cap, P/E, P/S, FCF yield, volatility, drawdown, enterprise value, a reverse DCF, the Piotroski F-score and the accruals ratio.</Box>
           <Box title="6. Peers agent" tone="ai">Curated peer groups, or the model suggests peers; each is verified against SEC records and gets the same metrics.</Box>
         </div>
         <Arrow />
@@ -84,7 +84,7 @@ export default function HowItWorks() {
               {[
                 ["Financial statements", "SEC EDGAR XBRL API", "Free, no key"],
                 ["Company and filings", "SEC EDGAR submissions", "Free, no key"],
-                ["Daily prices", "Tiingo or FMP, else Stooq", "Free key optional"],
+                ["Daily prices", "Tiingo, FMP or Stooq with a key, else Yahoo chart feed", "Free Tiingo key recommended"],
                 ["News", "Finnhub, else Google News RSS", "Free key optional"],
                 ["Writing and triage", "Anthropic Claude API", "Key required for AI writing"],
               ].map(([a, b, c]) => (

@@ -34,6 +34,8 @@ export function templateNote(ctx: WriterContext): ResearchNote {
   const medOm = key("peerMedian.operatingMargin");
   const medGrowth = key("peerMedian.revenueGrowth");
   const pePrem = key("peerPremium.pe");
+  const val = ctx.valuation ?? {};
+  const q = ctx.quality ?? {};
   const sections: NoteSection[] = [];
   const para = (id: string, title: string, sentences: (string | false | undefined)[]) => {
     const text = sentences.filter(Boolean).join(" ");
@@ -82,6 +84,18 @@ export function templateNote(ctx: WriterContext): ResearchNote {
     has(pePrem, medPe) &&
       `Against a peer median P/E of ${v(medPe)}${c(medPe)}, the shares trade at a ${num(pePrem)! >= 0 ? "premium" : "discount"} of ${v(pePrem).replace("-", "")}${c(pePrem)}.`,
     has(market.volatility) && `Annualised volatility over the past year was ${v(market.volatility)}${c(market.volatility)}.`,
+    has(val.enterpriseValue) && `Enterprise value, which adds long-term debt and subtracts cash, is ${v(val.enterpriseValue)}${c(val.enterpriseValue)}.`,
+    has(val.evToFcf) && `That is ${v(val.evToFcf)} free cash flow${c(val.evToFcf)}.`,
+    has(val.impliedGrowth) &&
+      `A reverse discounted cash flow model suggests the price assumes free cash flow grows about ${v(val.impliedGrowth)} a year for the next decade${c(val.impliedGrowth)}${
+        has(r.revenueCagr) ? `, against historical revenue growth of ${v(r.revenueCagr)} a year${c(r.revenueCagr)}` : ""
+      }.`,
+  ]);
+
+  para("quality", "Earnings quality", [
+    has(q.fScore) && `${profile.name} passes ${num(q.fScore)} of the ${q.fScore!.label.match(/of (\d+) tests/)?.[1] ?? ""} Piotroski tests that could be run on the ${fy} accounts${c(q.fScore)}, a nine-point screen of profitability, balance sheet strength and efficiency.`,
+    has(q.cashConversion) && `Operating cash flow was ${v(q.cashConversion)} net income${c(q.cashConversion)}, ${num(q.cashConversion)! >= 1 ? "so reported profit is backed by cash" : "so part of reported profit has not yet turned into cash"}.`,
+    has(q.accruals) && `The accruals ratio was ${v(q.accruals)} of average assets${c(q.accruals)}; ${num(q.accruals)! > 0.05 ? "high accruals often come before weaker earnings" : "a low or negative figure points to conservative earnings"}.`,
   ]);
 
   const peerLines = ctx.peers
@@ -117,6 +131,10 @@ export function templateNote(ctx: WriterContext): ResearchNote {
     num(market.volatility) !== undefined && num(market.volatility)! > 0.45 && `The shares are volatile, with annualised volatility of ${v(market.volatility)}${c(market.volatility)}.`,
     num(market.maxDrawdown) !== undefined && num(market.maxDrawdown)! < -0.25 &&
       `The shares fell as much as ${v(market.maxDrawdown).replace("-", "")} from a peak in the past year${c(market.maxDrawdown)}.`,
+    num(q.fScore) !== undefined && num(q.fScore)! <= 3 && `The company passes only ${num(q.fScore)} of the Piotroski tests${c(q.fScore)}, a weak result for financial strength.`,
+    num(q.accruals) !== undefined && num(q.accruals)! > 0.08 && `Earnings run well ahead of cash, with an accruals ratio of ${v(q.accruals)}${c(q.accruals)}.`,
+    num(val.impliedGrowth) !== undefined && num(r.revenueCagr) !== undefined && num(val.impliedGrowth)! > num(r.revenueCagr)! + 0.05 &&
+      `The price implies free cash flow growth of ${v(val.impliedGrowth)} a year${c(val.impliedGrowth)}, well above the historical revenue growth rate of ${v(r.revenueCagr)}${c(r.revenueCagr)}.`,
     ...ctx.news
       .filter((n) => n.sentiment === "negative" && n.materiality !== "low")
       .slice(0, 2)

@@ -9,7 +9,13 @@ export async function GET() {
     writerModel: llmAvailable() ? WRITER_MODEL : null,
     fastModel: llmAvailable() ? FAST_MODEL : null,
     secUserAgent: Boolean(process.env.SEC_USER_AGENT),
-    prices: process.env.TIINGO_API_KEY ? "Tiingo" : process.env.FMP_API_KEY ? "Financial Modeling Prep" : "Stooq (no key)",
+    prices: process.env.TIINGO_API_KEY
+      ? "Tiingo"
+      : process.env.FMP_API_KEY
+        ? "Financial Modeling Prep"
+        : process.env.STOOQ_API_KEY
+          ? "Stooq (key)"
+          : "Yahoo Finance chart feed (no key, unofficial); add TIINGO_API_KEY for dependable prices",
     news: process.env.FINNHUB_API_KEY ? "Finnhub" : "Google News RSS (no key)",
     accessCode: Boolean(process.env.ACCESS_CODE),
   });

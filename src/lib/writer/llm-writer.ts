@@ -3,7 +3,7 @@ import { jsonCall, WRITER_MODEL } from "../llm";
 import type { CheckIssue, ResearchNote } from "../types";
 import { renderFactTable, type WriterContext } from "./context";
 
-const SECTION_IDS = ["overview", "performance", "profitability", "balance-sheet", "valuation", "peers", "news", "risks", "watch"] as const;
+const SECTION_IDS = ["overview", "performance", "profitability", "balance-sheet", "valuation", "quality", "peers", "news", "risks", "watch"] as const;
 
 const NoteSchema = z.object({
   headline: z.string().min(5),
@@ -51,11 +51,12 @@ Hard rules:
 2. Every sentence that states a figure, a fact about the company or a news event ends with its citations in square brackets, for example "Revenue rose to $130.50B [F3]." Cite several ids as [F3, F9]. Only cite ids that appear in the tables.
 3. Copy every figure exactly as it is written in the value column. You may drop trailing decimals (write $130.5B for $130.50B) but never change, combine or compute numbers. If you want a number that is not in the table, describe the direction in words instead ("revenue more than doubled" is not allowed unless a growth fact says so; prefer citing the growth fact).
 Facts labelled "(percentage points)" are changes in a margin: write them as "2.5 percentage points", never as a percent change. Peer median facts let you compare the company with its peers; cite them when you do.
+The reverse DCF fact is the growth rate the current price implies under the stated assumptions; describe it as what the market is pricing in, compare it with historical growth facts, and never present it as a forecast or a fair value. The Piotroski F-score is a count of tests passed: write it as "passes 7 of the 9 tests" only when its label says so. "quality" covers the F-score, accruals ratio and cash conversion.
 4. Separate what the data shows from interpretation. Interpretive sentences must still cite the facts they rest on.
 5. No price targets, no buy or sell recommendation. The stance field is your overall read of the fundamentals: constructive, balanced or cautious.
 6. Plain, precise English. No hype, no filler, no exclamation marks.
 
-Sections, in this order, using these ids: overview, performance, profitability, balance-sheet, valuation, peers, news, risks, watch. Skip a section only if there is no data for it. "risks" covers what in the data could go wrong (concentration, margin pressure, leverage, valuation, negative news). "watch" lists what to look for in the next filings. Two to four short paragraphs per section at most.`;
+Sections, in this order, using these ids: overview, performance, profitability, balance-sheet, valuation, quality, peers, news, risks, watch. Skip a section only if there is no data for it. "risks" covers what in the data could go wrong (concentration, margin pressure, leverage, valuation, negative news). "watch" lists what to look for in the next filings. Two to four short paragraphs per section at most.`;
 
 export interface WriterResult {
   note: ResearchNote;

@@ -12,6 +12,8 @@ import * as news from "./news/news";
 import type { AgentId, CompanyProfile, NewsItem, PeerRow, PipelineEvent, PricePoint, ResearchReport, Fact, CheckReport, ResearchNote } from "./types";
 import type { MarketFacts, WriterContext } from "./writer/context";
 import { templateNote } from "./writer/template";
+import { computeValuation, type ValuationInputs } from "./finance/valuation";
+import { computeQuality, type QualityResult } from "./finance/quality";
 import { llmNote } from "./writer/llm-writer";
 
 /** Everything the pipeline reads from the outside world. Swapped for fixtures in tests. */
@@ -108,7 +110,7 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
       async () => {
         const p = await src.loadPrices(profile.ticker);
         if (!p) {
-          warnings.push("No price data was available, so valuation multiples are missing.");
+          warnings.push("No price data was available, so valuation multiples and the DCF panel are missing. Add a free TIINGO_API_KEY (see the README) for dependable prices.");
           return undefined;
         }
         log("market", `${p.points.length} daily closes from ${p.provider}.`);
@@ -128,10 +130,20 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
   ]);
 
   // 3. Financials agent: valuation and price statistics, all computed in code.
+  let valuation: { inputs?: ValuationInputs; facts: Record<string, Fact | undefined> } = { facts: {} };
+  let quality: { result?: QualityResult; facts: Record<string, Fact | undefined> } = { facts: {} };
   const market = await step(
     "financials",
-    async () => computeMarketFacts(store, profile, fin, priceData),
-    (m) => `${Object.values(m).filter(Boolean).length} market metrics, ${Object.values(fin.ratios).filter(Boolean).length} ratios`,
+    async () => {
+      const m = computeMarketFacts(store, profile, fin, priceData);
+      valuation = computeValuation(store, profile.ticker, fin, m);
+      quality = computeQuality(store, profile.ticker, fin.annual);
+      const g = valuation.facts.impliedGrowth;
+      if (g) log("financials", `Reverse DCF: the price implies ${((g.value as number) * 100).toFixed(1)}% a year free cash flow growth.`);
+      if (quality.result?.scoreFactId) log("financials", `Piotroski F-score ${quality.result.passed} of ${quality.result.available}.`);
+      return m;
+    },
+    (m) => `${Object.values(m).filter(Boolean).length} market metrics, ${Object.values(fin.ratios).filter(Boolean).length} ratios, valuation and quality screens`,
   );
 
   // 4. News agent triage and peers agent.
@@ -186,7 +198,7 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
   };
 
   // 5. Writer agent, then 6. fact-checker, with one revision round if needed.
-  const ctx: WriterContext = { profile, facts: store.all(), fin, market, peers, news: newsItems, filings };
+  const ctx: WriterContext = { profile, facts: store.all(), fin, market, peers, news: newsItems, filings, valuation: valuation.facts, quality: quality.facts };
   const checkCtx = { facts: store.all(), news: newsItems, filings };
   let note: ResearchNote;
   let check: CheckReport;
@@ -248,6 +260,8 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
     check,
     warnings,
     durationMs: Date.now() - started,
+    valuation: valuation.inputs,
+    quality: quality.result,
   };
   emit({ type: "result", report });
   return report;

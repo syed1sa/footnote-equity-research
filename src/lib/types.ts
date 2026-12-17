@@ -180,6 +180,10 @@ export interface ResearchReport {
   check: CheckReport;
   warnings: string[];
   durationMs: number;
+  /** Inputs for the interactive DCF panel (missing without prices or free cash flow). */
+  valuation?: import("./finance/valuation").ValuationInputs;
+  /** Piotroski tests and accruals for the latest year. */
+  quality?: import("./finance/quality").QualityResult;
 }
 
 export type AgentId = "resolver" | "filings" | "financials" | "market" | "news" | "peers" | "writer" | "checker";

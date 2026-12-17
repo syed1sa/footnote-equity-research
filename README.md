@@ -8,14 +8,14 @@ Name a US-listed company. Eight agents read its SEC filings, prices, news and pe
 
 1. **Resolver** finds the company in the SEC register (ticker or name).
 2. **Filings agent** reads XBRL financial statements from 10-K, 10-Q and 20-F filings, handling restatements, renamed concepts and quarter-only disclosures.
-3. **Market agent** loads two years of daily prices.
+3. **Market agent** loads two years of daily prices (Tiingo, FMP or Stooq with a key, else Yahoo Finance's public chart feed).
 4. **News agent** collects 30 days of headlines; a fast Claude model rates each for relevance, sentiment and materiality.
-5. **Financials agent** computes margins, growth, returns, liquidity, leverage, market cap, P/E, P/S, FCF yield, volatility and drawdown in TypeScript. The model never does arithmetic.
+5. **Financials agent** computes margins, growth, returns, liquidity, leverage, market cap, P/E, P/S, FCF yield, volatility and drawdown in TypeScript, plus enterprise value, EV/sales, EV/FCF, a reverse DCF (the free cash flow growth the share price implies), the Piotroski F-score and the accruals ratio. The model never does arithmetic.
 6. **Peers agent** uses curated peer groups or asks the model for peers, verifies each against SEC records, and builds the same metrics for each.
 7. **Writer agent** (Claude) writes the note from a numbered fact ledger and must cite an id after every figure. Output is constrained to a JSON schema.
 8. **Fact-checker** (deterministic code) parses every figure in the draft, matches it to the cited fact at the precision shown, and sends errors back to the writer for one revision.
 
-The report page shows the note with citations, KPI cards, price, annual, quarterly and margin charts, five years of statements, a peer table with peer medians, triaged news, the full fact ledger, and the fact-check score. It exports to Markdown (citations become footnotes), JSON, a CSV of the fact ledger, or PDF via print. A saved JSON report can be reopened at `/open` without running the agents again.
+The report page shows the note with citations, KPI cards, price, annual, quarterly and margin charts, five years of statements, a peer table with peer medians, a valuation lab (an interactive DCF with growth, discount rate and terminal growth sliders and a sensitivity grid), an earnings-quality card with each Piotroski test and its sources, triaged news, the full fact ledger, and the fact-check score. It exports to Markdown (citations become footnotes), JSON, a CSV of the fact ledger, or PDF via print. A saved JSON report can be reopened at `/open` without running the agents again.
 
 Without an Anthropic key the app still runs end to end, using a template writer that only states ledger facts.
 
@@ -56,7 +56,7 @@ On macOS or Linux the steps are the same; use `cp` instead of `copy`.
 | What you see | What to do |
 |---|---|
 | "data.sec.gov answered HTTP 403" | Set `SEC_USER_AGENT` to a name and real email, then restart `npm run dev`. |
-| No price chart, no P/E | Stooq did not answer. Add a free `TIINGO_API_KEY`. |
+| No price chart, no P/E, no valuation lab | The free price feeds did not answer. Add a free `TIINGO_API_KEY`. |
 | "template writer (no AI key set)" | Add `ANTHROPIC_API_KEY` to get the AI-written note. |
 | "Port 3000 is in use" | Run `npm run dev -- -p 3001` and open port 3001. |
 | Changes to `.env.local` ignored | Stop the server (Ctrl+C) and start it again. |
@@ -71,6 +71,7 @@ On macOS or Linux the steps are the same; use `cp` instead of `copy`.
 | `ANTHROPIC_FAST_MODEL` | No | News triage and peer suggestions. Default `claude-sonnet-5-5`. |
 | `TIINGO_API_KEY` | No | Daily prices from Tiingo (free tier). Recommended. |
 | `FMP_API_KEY` | No | Daily prices from Financial Modeling Prep, if Tiingo is not set. |
+| `STOOQ_API_KEY` | No | Stooq now asks for a key for downloads. Only used if set. |
 | `FINNHUB_API_KEY` | No | Company news from Finnhub (free tier). Without it, Google News RSS is used. |
 | `ACCESS_CODE` | Recommended when public | Visitors must enter this code before running a report, so strangers cannot spend your API credits. |
 | `RATE_LIMIT_PER_HOUR` | No | Reports per IP address per hour. Default 20. |

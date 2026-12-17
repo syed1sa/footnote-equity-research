@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-13T12:21:06.813Z",
+  "generatedAt": "2026-12-17T15:14:33.052Z",
   "totals": {
     "cases": 50,
     "passed": 50
@@ -37,10 +37,10 @@
     }
   ],
   "adversarial": {
-    "mutations": 30,
-    "caught": 30,
+    "mutations": 36,
+    "caught": 36,
     "falseAlarms": 0,
-    "roundingVariants": 5
+    "roundingVariants": 6
   },
   "cases": [
     {
@@ -354,15 +354,15 @@
     {
       "group": "Fact-checker",
       "name": "Planted wrong figures are caught",
-      "expected": "30 of 30",
-      "actual": "30 of 30",
+      "expected": "36 of 36",
+      "actual": "36 of 36",
       "pass": true
     },
     {
       "group": "Fact-checker",
       "name": "Honest rounding is not flagged",
       "expected": "0 false alarms",
-      "actual": "0 false alarms in 5 variants",
+      "actual": "0 false alarms in 6 variants",
       "pass": true
     },
     {

@@ -23,6 +23,10 @@ export interface WriterContext {
   peers: PeerRow[];
   news: NewsItem[];
   filings: (FilingRef & { id: string })[];
+  /** Enterprise value, EV multiples and the reverse DCF growth rate. */
+  valuation?: Record<string, Fact | undefined>;
+  /** F-score, accruals ratio and cash conversion. */
+  quality?: Record<string, Fact | undefined>;
 }
 
 /** The compact table the writer model sees. It can only cite ids from here. */
