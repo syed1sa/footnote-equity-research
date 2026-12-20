@@ -19,6 +19,10 @@ export interface Source {
   /** For computed facts: how it was calculated and from which fact ids. */
   formula?: string;
   inputs?: string[];
+  start?: string;
+  end?: string;
+  selection?: string;
+  series?: PricePoint[];
 }
 
 export type Unit = "USD" | "USD/share" | "shares" | "ratio" | "percent" | "x" | "count" | "text";
@@ -55,12 +59,18 @@ export interface CompanyProfile {
   fiscalYearEnd?: string;
   stateOfIncorporation?: string;
   website?: string;
+  tickers?: string[];
   filings: FilingRef[];
 }
 
 export interface AnnualRow {
   fy: number;
   periodEnd: string;
+  periodStart?: string;
+  currentDebt?: number;
+  shortBorrowings?: number;
+  interestPaid?: number;
+  issuance?: number;
   revenue?: number;
   costOfRevenue?: number;
   grossProfit?: number;
@@ -90,12 +100,16 @@ export interface QuarterRow {
   netIncome?: number;
   /** True when the quarter was derived as the full year minus nine months. */
   derived?: boolean;
+  derivedItems?: ("netIncome" | "revenue")[];
   factIds: { revenue?: string; netIncome?: string };
 }
 
 export interface PricePoint {
   date: string;
   close: number;
+  adjusted?: number;
+  split?: number;
+  dividend?: number;
 }
 
 export interface NewsItem {
@@ -114,6 +128,13 @@ export interface PeerRow {
   ticker: string;
   /** True for the company being researched (shown first in the peer table). */
   isSubject?: boolean;
+  cik?: string;
+  basis?: string;
+  quoteDate?: string;
+  earningsEnd?: string;
+  salesEnd?: string;
+  periodEnd?: string;
+  reason?: string;
   name: string;
   fy?: number;
   revenue?: number;
@@ -140,7 +161,6 @@ export interface NoteSection {
 
 export interface ResearchNote {
   headline: string;
-  stance: "constructive" | "balanced" | "cautious";
   summary: string;
   sections: NoteSection[];
   writer: "llm" | "template";
@@ -161,11 +181,19 @@ export interface CheckReport {
   citationsValid: number;
   uncitedSentences: number;
   issues: CheckIssue[];
-  /** 0 to 100. */
-  score: number;
+  unassessed: number;
+  status: "consistent" | "review" | "unassessed";
 }
 
 export interface ResearchReport {
+  schemaVersion: 2;
+  generatorVersion?: string;
+  origin: "demo" | "live" | "unknown";
+  imported?: boolean;
+  referenceOnly?: boolean;
+  scenario?: import("./finance/valuation").DcfAssumptions;
+  runId: string;
+  withheld?: boolean;
   generatedAt: string;
   profile: CompanyProfile;
   facts: Fact[];
@@ -189,7 +217,13 @@ export interface ResearchReport {
 export type AgentId = "resolver" | "filings" | "financials" | "market" | "news" | "peers" | "writer" | "checker";
 
 export type PipelineEvent =
-  | { type: "agent"; agent: AgentId; status: "running" | "done" | "skipped" | "error"; message?: string; ms?: number }
+  | {
+      type: "agent";
+      agent: AgentId;
+      status: "running" | "done" | "skipped" | "error";
+      message?: string;
+      ms?: number;
+    }
   | { type: "log"; agent: AgentId; message: string }
   | { type: "result"; report: ResearchReport }
   | { type: "error"; message: string };

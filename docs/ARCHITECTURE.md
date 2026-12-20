@@ -1,122 +1,55 @@
-# Architecture
+# How Footnote builds a report
 
-This note explains how Footnote works, in enough detail to present it and answer questions about it.
-
-## The design rule
-
-Language models are good at reading and writing and unreliable at arithmetic and at remembering exact figures. So the app splits the work:
-
-| Job | Done by |
-|---|---|
-| Fetching data | Code (SEC EDGAR, price and news APIs) |
-| Extracting figures from filings | Code (XBRL parser) |
-| Computing ratios and multiples | Code (`src/lib/finance`) |
-| Rating news headlines | Claude (fast model), structured output |
-| Suggesting peers when no curated group exists | Claude, then verified by code |
-| Writing the note | Claude (writer model), structured output, citations required |
-| Checking the note | Code (`src/lib/checker.ts`) |
-
-## Request flow
-
-```
-Browser ── POST /api/research {query} ──▶ Next.js route (Node, maxDuration 300s)
-                                           │
-                                           ▼
-                                   runResearch() in src/lib/pipeline.ts
-                                           │ emits events as NDJSON lines
-Browser ◀── {"type":"agent",...}\n ────────┤
-        ◀── {"type":"log",...}\n  ─────────┤
-        ◀── {"type":"result","report":{...}}\n
+```mermaid
+flowchart LR
+  A[Exact issuer or demo] --> B[Statements]
+  A --> C[Quote history]
+  A --> D[Headlines]
+  B --> E[Evidence ledger]
+  C --> E
+  E --> F[Financial and comparison checks]
+  F --> G[Eligible observations]
+  G --> H[Optional ordering]
+  H --> I[Render and reconcile claims]
+  I --> J[Tables and eligible summary]
+  D --> K[Separate context]
+  K --> J
 ```
 
-The browser reads the stream line by line and updates the agent panel live, then renders the report. No database is needed; a report can be downloaded as JSON or Markdown.
+## Publication and files
 
-## The fact ledger
+The [pipeline](../src/lib/pipeline.ts) checks ticker and issuer identifiers. Live runs read SEC Company Facts and related document metadata. The demo runs with local fixtures, no model and no external filing links. Live inputs can be incomplete even when a filing contains the original disclosure.
 
-`FactStore` (`src/lib/facts.ts`) holds every number the report may use. A fact looks like:
+A [fact](../src/lib/facts.ts) has a stable report-local ID and a unique semantic key. Source amounts carry dates, concepts and accessions when available. A derived fact has a formula and input IDs. The pipeline skips calculations without complete operands and refuses conflicting keys. Numeric zero remains a valid observation.
 
-```json
-{
-  "id": "F14",
-  "key": "NVDA.revenue.FY2025",
-  "label": "Revenue",
-  "value": 130497000000,
-  "unit": "USD",
-  "period": "FY2025",
-  "source": {
-    "kind": "sec-xbrl",
-    "provider": "SEC EDGAR (XBRL)",
-    "form": "10-K",
-    "accession": "0001045810-25-000023",
-    "concept": "us-gaap:Revenues",
-    "url": "https://www.sec.gov/Archives/edgar/data/1045810/.../...-index.htm"
-  }
-}
-```
+The model can reorder a closed set of observations. It cannot create a paragraph, title, number or citation. A [renderer](../src/lib/writer/claims.ts) binds issuer, metric, period, signed value, unit and source ID. A second review checks the headline, summary, section titles and paragraphs. Two invalid plans fall back to the deterministic summary with a warning. Unsupported narrative is withheld. Secondary news interpretations are separate from financial claims. Local matches, reference counts and unresolved issues describe the document's internal consistency.
 
-(Illustrative; the real values come from the live filing.) Computed facts carry a formula and the ids of their inputs, so a reader can walk from "operating margin 62.4%" to the operating income and revenue facts and on to the filing.
+JSON v2 records the generator, run, origin, generated time, evidence and editable scenario. [Import](../src/lib/import.ts) validates bounded data, units, dependencies, row links, valuation inputs and narrative locally. The file picker accepts at most 5 MiB. Legacy files lose unsupported valuation and narrative, and their source remains unknown. Files can be edited, including the underlying ledger and claimed origin. Reconciliation cannot establish external authenticity. Markdown includes recursively linked inputs and CSV contains the ledger. Print expands the narrative. Use JSON for a complete replay.
 
-## Reading XBRL
+## Accounting and market scope
 
-`src/lib/sec/xbrl.ts` turns the SEC company facts file into statements:
+- **Periods.** Annual flows require 340–380 days between start and end, excluding transition forms. Use issuer labels from the contemporaneous annual filing, with a date estimate when no match is available. Only consecutive years support year-on-year changes or opening balances for returns and accruals. A full fiscal year less matching nine months can supply a missing fourth quarter. A trailing year requires four consecutive quarters ending after the latest annual period.
+- **Selection.** Compare filing dates within compatible definitions and periods. Keep the selected basis and competing values when available. Conflicting definitions or currencies block affected calculations. When the current reporting basis cannot support USD analysis, the reference view keeps available native amounts as text without currency conversion.
+- **Quotes.** Distinguish the USD closing price from the provider-adjusted history. Unconfirmed currency or basis cannot produce a multiple. The dated quote must be no more than seven days old. A year of statistics needs at least 200 unique daily observations spanning at least 358 days in the preceding 365 days, with no gap longer than ten days. Raw returns exclude dividends and are withheld around detected splits or large discontinuities. Saved series support replay of return, sample volatility of log returns scaled by √252 and drawdown.
+- **Security eligibility.** Require a supported US exchange, a recent unambiguous cover-page count within 150 days, compatible filing dates and no subsequent split signal. Ambiguous classes, depositary receipts, foreign annual forms, unsupported sectors and missing classifications block per-share estimates. These tests are conservative heuristics. Entity-wide filings alone cannot resolve every security.
+- **Peers.** Exclude the subject and duplicate issuer IDs. Compare fiscal metrics for the same fiscal label with ends within 90 days. Multiples need the same trailing or annual basis, denominators ending within 90 days and quotes within seven days of the subject. Show sample counts and require at least two eligible observations. A matching ticker or an industry label alone cannot establish comparability.
 
-- **Concept choice per year.** Each line item has a priority list of concepts (for revenue: `Revenues`, `RevenueFromContractWithCustomerExcludingAssessedTax`, `SalesRevenueNet`, …). The first concept with a value for that year wins, so a company that renamed its revenue tag still has a continuous series.
-- **Restatements.** A 10-K repeats prior years as comparatives. For each period the value from the latest filing is kept.
-- **Annual vs quarterly.** Flow items (revenue, income, cash flow) need a duration of 340 to 380 days to count as annual; 80 to 100 days as a quarter. Balance sheet items must come from an annual report to count as a year end.
-- **Q4.** Rarely tagged on its own; derived as the full year minus the nine-month year-to-date figure.
-- **TTM.** The last four quarters, only if they are consecutive.
-- **Fiscal years.** Labelled by the year the period ends, except 52/53-week years ending in the first ten days of January, which belong to the prior year.
+## Valuation and quality
 
-## The writer
+The illustrative enterprise bridge uses market value plus noncurrent term debt, current maturities and short borrowings, less cash. All four balance inputs must refer to the same statement date. Commercial paper alone triggers a limited-coverage warning. The estimate excludes other claims, investments and non-operating adjustments. It is unsuitable for a full capital-structure reconciliation.
 
-`src/lib/writer/llm-writer.ts` sends Claude a fact table like:
+Operating cash flow less capital expenditure is reported separately. The firm cash flow proxy adds back cash interest paid times 0.75, assuming a 25% tax shield. It requires positive firm cash flow and EV, US GAAP operating cash flow and reported cash interest. The model discounts ten annual flows at an assumed 9% weighted average cost of capital and uses 2.5% terminal growth by default. The present value of the terminal flow is computed using the Gordon formula. Add net cash once and divide by reconciled shares. The [valuation reference](https://pages.stern.nyu.edu/~adamodar/New_Home_Page/background/valintro.htm) explains matching cash flows to discount rates.
 
-```
-F14 | Revenue | FY2025 | $130.50B
-F48 | Operating margin | FY2025 | 62.4% | computed: operating income / revenue
-N3  | 2026-12-02 | Reuters | <headline> | positive, high materiality: ...
-S1  | 10-Q | 2026-11-19 | ...
-```
+The reverse solution searches annual growth between −50% and +100%. Reset restores the original inputs. Changing the rates updates the implied growth target. The grid and value card use the same high-precision inputs. The central estimate is a scenario, and matching the closing price by construction supplies no investment signal.
 
-The system prompt requires a citation after every figure, figures copied exactly as written, no outside knowledge, and no price targets or buy/sell calls. The response is constrained to a JSON schema (structured outputs) and validated again with Zod. Requests use server-side refusal fallbacks so a false-positive safety decline is retried on a fallback model.
+The [adapted checklist](../src/lib/finance/quality.ts) uses positive net income over year-end assets, positive operating cash flow, rising return on year-end assets, cash flow above earnings, a falling ratio of noncurrent debt to year-end assets, rising current ratio, the issuance proxy, improving gross margin and improving sales over year-end assets. The issuance proxy allows up to 0.5% diluted weighted share growth. Positive reported issuance proceeds fail the check even if the share count is stable. Missing issuance disclosure is labelled. A total requires all nine results. Separately, accruals divide earnings less operating cash flow by average assets. Cash conversion requires positive net income.
 
-## The fact-checker
+[Regression fixtures](../tests/audit.test.ts) include a transcribed subset of [Apple's FY2025 filing](https://www.sec.gov/Archives/edgar/data/320193/000032019325000079/aapl-20250927.htm) and fiscal dates based on [Target's FY2024 filing](https://www.sec.gov/Archives/edgar/data/27419/000002741925000018/tgt-20250201.htm). They cover specific rows and periods. The issuer panel evaluates accounting checks separately, including a rough EPS diagnostic with a 3% tolerance. Review failures against the original filing. The bank in the panel does not require a standard sales mapping.
 
-`src/lib/checker.ts`:
+## Operation
 
-1. Splits the note into sentences (abbreviation-aware).
-2. Removes things that contain digits but are not figures: citations, dates, fiscal labels, years, "52-week".
-3. Parses every remaining figure: `$130.5B`, `55.3%`, `45.2x`, `2.4 billion`, `$3.60`, `2.5 percentage points`. Bare whole numbers are not checked.
-4. Converts each to base units and compares it with the facts cited in the same sentence, with a tolerance of half the last displayed digit. `$130.5B` matches 130,497,000,000; `$131.5B` does not.
-5. Flags: figures that match nothing (error), figures that match a fact the sentence does not cite (warning, with the right id), citations that point nowhere (error), sentences with figures but no citation (error).
-6. Scores the note: 50% figures verified, 30% citations valid, 20% sentence coverage.
+A live route needs explicit configuration and a server-side session. The browser receives an opaque, HTTP-only, same-site cookie with a one-hour lifetime and a secure flag in production. Signing out revokes the token. See [OWASP session management guidance](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html). A shared code is intended for a small private deployment.
 
-If there are errors, the issues go back to the writer for one revision, and the better draft is kept.
+A research stream uses a run ID, one terminal event and cancellation on abandonment or timeout. An optional source failure can leave a usable partial report. Provider reads are coalesced. The last subscriber leaving aborts the pending request. Limits include 48 MiB of serialized local payloads, 200 entries, shared leases and compressed shared values up to 4 MB. Oversized values can require another fetch. Redis capacity and eviction policy remain deployment settings.
 
-## Evaluation
-
-- `src/lib/evals/fixtures.ts`: a made-up company (ACME, five full years) in exact SEC format, with hand-worked answers and real-world traps, plus three peers with different profiles: a slow grower (BETA), a loss-making hypergrowth company (GAMMA) and a large incumbent (DELTA). `/demo` replays the full pipeline on these.
-- `src/lib/evals/cases.ts`: 50 cases across extraction, ratio maths, market maths, the fact-checker and an end-to-end run. The adversarial test mutates every figure in a correct note one at a time and counts how many the checker catches, and tests that rounding is not flagged.
-- `src/lib/evals/live.ts`: accounting identities on 12 real companies.
-
-## Safety for a public deployment
-
-- `ACCESS_CODE` gates the research and live-check endpoints.
-- A per-IP hourly limit (`RATE_LIMIT_PER_HOUR`).
-- API keys are read only on the server from environment variables; `/api/health` reports only whether each is set.
-- Headlines from the web are treated as untrusted text; the triage prompt tells the model to ignore instructions inside them.
-
-## Extending to Pakistan (PSX)
-
-PSX companies do not file XBRL with a public API, so the filings agent needs a different source. A practical route:
-
-1. Add a `DataSources` adapter for PSX (the pipeline already takes sources as an interface, which is how the tests run offline).
-2. Financials: the company's annual report PDF. Use Claude's PDF input with citations to extract the statements into the same `AnnualRow` shape, and keep the page number as the source. Then run the same accounting identity checks to catch extraction errors.
-3. Prices: PSX end-of-day data from the exchange's data portal.
-4. Reporting currency: add PKR support to the formatter and fact units.
-
-## Possible next steps
-
-- Saved, shareable reports in Supabase (store the report JSON by id).
-- Segment revenue from XBRL dimensions.
-- A model-based second reviewer for qualitative claims, alongside the code checker.
+SEC requests take a shared slot every 140 ms. The app reserves per-host and aggregate request allowances, and reserves model input bytes plus overhead and maximum output tokens before dispatch. Most provider calls have a 12-second deadline, model calls a 30-second deadline and no automatic SDK retry. Sessions, limits and leases use the configured Redis service or the explicitly selected single-process mode. Quotas expire relative to the first reservation. Model reservations include failed calls. Keep provider-side controls in place and validate the real deployment before enabling paid access.

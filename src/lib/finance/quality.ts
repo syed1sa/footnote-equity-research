@@ -1,9 +1,10 @@
-// Earnings-quality screens that accountants know: the Piotroski F-score and
+// Earnings-quality screens that accountants know: the Adapted checklist and
 // the accruals ratio. Both use only reported annual figures, and each test
 // keeps the fact ids it was computed from.
 
 import type { FactStore } from "../facts";
 import type { AnnualRow, Fact } from "../types";
+import { consecutive } from "./periods";
 import { isNum, safeDiv } from "./math";
 
 export interface QualityTest {
@@ -30,20 +31,21 @@ const pct = (x?: number) => (isNum(x) ? `${(x * 100).toFixed(1)}%` : "n/a");
 const num2 = (x?: number) => (isNum(x) ? x.toFixed(2) : "n/a");
 
 /**
- * The nine Piotroski tests on the latest year against the one before it.
+ * The nine adapted checks on the latest year against the one before it.
  * ROA and asset turnover use year-end assets in both years, so the year on
  * year comparisons are like for like.
  */
 export function piotroski(cur: AnnualRow, prev?: AnnualRow): QualityTest[] {
+  if (!consecutive(prev, cur)) prev = undefined;
   const ids = (...pairs: [AnnualRow | undefined, keyof AnnualRow["factIds"]][]) =>
     pairs.map(([r, k]) => r?.factIds[k]).filter((x): x is string => Boolean(x));
   const roa = (r?: AnnualRow) => safeDiv(r?.netIncome, r?.totalAssets);
-  const lev = (r?: AnnualRow) => (r && isNum(r.totalAssets) ? safeDiv(r.longTermDebt ?? 0, r.totalAssets) : undefined);
+  const lev = (r?: AnnualRow) => (r && isNum(r.totalAssets) ? safeDiv(r.longTermDebt, r.totalAssets) : undefined);
   const cr = (r?: AnnualRow) => safeDiv(r?.currentAssets, r?.currentLiabilities);
   const gm = (r?: AnnualRow) => safeDiv(r?.grossProfit, r?.revenue);
   const at = (r?: AnnualRow) => safeDiv(r?.revenue, r?.totalAssets);
-  const cmp = (a?: number, b?: number, better: "up" | "down" | "notUp" = "up") =>
-    !isNum(a) || !isNum(b) ? undefined : better === "up" ? a > b : better === "down" ? a < b : a <= b;
+  const cmp = (a?: number, b?: number, better: "up" | "down" = "up") =>
+    !isNum(a) || !isNum(b) ? undefined : better === "up" ? a > b : a < b;
 
   const t: QualityTest[] = [];
   t.push({
@@ -59,7 +61,13 @@ export function piotroski(cur: AnnualRow, prev?: AnnualRow): QualityTest[] {
     group: "Profitability",
     label: "Operating cash flow is positive",
     pass: isNum(cur.operatingCashFlow) ? cur.operatingCashFlow > 0 : undefined,
-    detail: isNum(cur.operatingCashFlow) ? (cur.operatingCashFlow > 0 ? "positive" : "negative") : "n/a",
+    detail: isNum(cur.operatingCashFlow)
+      ? cur.operatingCashFlow > 0
+        ? "positive"
+        : cur.operatingCashFlow === 0
+          ? "zero"
+          : "negative"
+      : "n/a",
     factIds: ids([cur, "operatingCashFlow"]),
   });
   t.push({
@@ -75,14 +83,14 @@ export function piotroski(cur: AnnualRow, prev?: AnnualRow): QualityTest[] {
     group: "Profitability",
     label: "Operating cash flow exceeds net income",
     pass: cmp(cur.operatingCashFlow, cur.netIncome),
-    detail: "low accruals",
+    detail: "Operating cash flow compared with net income",
     factIds: ids([cur, "operatingCashFlow"], [cur, "netIncome"]),
   });
   t.push({
     key: "leverageFalling",
     group: "Leverage and liquidity",
-    label: "Long-term debt to assets did not rise",
-    pass: cmp(lev(cur), lev(prev), "notUp"),
+    label: "Noncurrent debt / year-end assets fell",
+    pass: cmp(lev(cur), lev(prev), "down"),
     detail: `${pct(lev(prev))} to ${pct(lev(cur))}`,
     factIds: ids([cur, "longTermDebt"], [cur, "totalAssets"], [prev, "longTermDebt"], [prev, "totalAssets"]),
   });
@@ -92,16 +100,33 @@ export function piotroski(cur: AnnualRow, prev?: AnnualRow): QualityTest[] {
     label: "Current ratio improved",
     pass: cmp(cr(cur), cr(prev)),
     detail: `${num2(cr(prev))} to ${num2(cr(cur))}`,
-    factIds: ids([cur, "currentAssets"], [cur, "currentLiabilities"], [prev, "currentAssets"], [prev, "currentLiabilities"]),
+    factIds: ids(
+      [cur, "currentAssets"],
+      [cur, "currentLiabilities"],
+      [prev, "currentAssets"],
+      [prev, "currentLiabilities"],
+    ),
   });
   t.push({
     key: "noDilution",
     group: "Leverage and liquidity",
-    label: "Diluted share count did not grow",
+    label: isNum(cur.issuance)
+      ? "No issuance proceeds and diluted shares grew at most 0.5%"
+      : "Diluted weighted shares grew at most 0.5% (issuance untested)",
     // Allow 0.5% for rounding in weighted averages.
-    pass: isNum(cur.dilutedShares) && isNum(prev?.dilutedShares) ? cur.dilutedShares <= prev!.dilutedShares * 1.005 : undefined,
-    detail: isNum(cur.dilutedShares) && isNum(prev?.dilutedShares) ? `${pct(cur.dilutedShares / prev!.dilutedShares - 1)} change` : "n/a",
-    factIds: ids([cur, "dilutedShares"], [prev, "dilutedShares"]),
+    pass:
+      isNum(cur.issuance) && cur.issuance > 0
+        ? false
+        : isNum(cur.dilutedShares) && isNum(prev?.dilutedShares) && prev.dilutedShares > 0
+          ? cur.dilutedShares <= prev!.dilutedShares * 1.005
+          : undefined,
+    detail:
+      cur.issuance && cur.issuance > 0
+        ? "Reported common stock issuance"
+        : isNum(cur.dilutedShares) && isNum(prev?.dilutedShares)
+          ? `${pct(cur.dilutedShares / prev!.dilutedShares - 1)} change`
+          : "n/a",
+    factIds: ids([cur, "issuance"], [cur, "dilutedShares"], [prev, "dilutedShares"]),
   });
   t.push({
     key: "grossMarginRising",
@@ -123,33 +148,43 @@ export function piotroski(cur: AnnualRow, prev?: AnnualRow): QualityTest[] {
 }
 
 /** Runs the quality screens and stores the score and accruals as cited facts. */
-export function computeQuality(store: FactStore, ticker: string, annual: AnnualRow[]): { result?: QualityResult; facts: Record<string, Fact | undefined> } {
+export function computeQuality(
+  store: FactStore,
+  ticker: string,
+  annual: AnnualRow[],
+): { result?: QualityResult; facts: Record<string, Fact | undefined> } {
   const facts: Record<string, Fact | undefined> = {};
   const cur = annual[annual.length - 1];
-  const prev = annual[annual.length - 2];
+  const prev = consecutive(annual.at(-2), cur) ? annual.at(-2) : undefined;
   if (!cur) return { facts };
   const p = `FY${cur.fy}`;
   const tests = piotroski(cur, prev);
   const known = tests.filter((t) => t.pass !== undefined);
   const passed = known.filter((t) => t.pass).length;
   const inputs = [...new Set(known.flatMap((t) => t.factIds))];
-  // Only score when most of the tests could run; a score out of three would mislead.
-  if (known.length >= 7) {
+  // A score requires all nine checks.
+  if (known.length === tests.length) {
     facts.fScore = store.addComputed(
       `${ticker}.quality.fScore.${p}`,
-      `Piotroski F-score (${passed} of ${known.length} tests passed)`,
+      `Adapted checklist (${passed} of ${known.length} tests passed)`,
       passed,
       "count",
-      `count of Piotroski tests passed, ${p} against FY${prev?.fy}`,
+      `count of adapted checks passed, ${p} against FY${prev?.fy}`,
       inputs,
       p,
     );
   }
-  const avgAssets = isNum(cur.totalAssets) ? (isNum(prev?.totalAssets) ? (cur.totalAssets + prev!.totalAssets!) / 2 : cur.totalAssets) : undefined;
+  const avgAssets = isNum(cur.totalAssets)
+    ? isNum(prev?.totalAssets)
+      ? (cur.totalAssets + prev!.totalAssets!) / 2
+      : undefined
+    : undefined;
   facts.accruals = store.addComputed(
     `${ticker}.quality.accruals.${p}`,
     "Accruals ratio (net income minus operating cash flow, over average assets)",
-    isNum(cur.netIncome) && isNum(cur.operatingCashFlow) ? safeDiv(cur.netIncome - cur.operatingCashFlow, avgAssets) : undefined,
+    isNum(cur.netIncome) && isNum(cur.operatingCashFlow)
+      ? safeDiv(cur.netIncome - cur.operatingCashFlow, avgAssets)
+      : undefined,
     "percent",
     "(net income - operating cash flow) / average total assets",
     [cur.factIds.netIncome, cur.factIds.operatingCashFlow, cur.factIds.totalAssets, prev?.factIds.totalAssets],
@@ -157,7 +192,15 @@ export function computeQuality(store: FactStore, ticker: string, annual: AnnualR
   );
   facts.cashConversion =
     isNum(cur.netIncome) && cur.netIncome > 0
-      ? store.addComputed(`${ticker}.quality.cashConversion.${p}`, "Cash conversion (operating cash flow / net income)", safeDiv(cur.operatingCashFlow, cur.netIncome), "x", "operating cash flow / net income", [cur.factIds.operatingCashFlow, cur.factIds.netIncome], p)
+      ? store.addComputed(
+          `${ticker}.quality.cashConversion.${p}`,
+          "Cash conversion (operating cash flow / net income)",
+          safeDiv(cur.operatingCashFlow, cur.netIncome),
+          "x",
+          "operating cash flow / net income",
+          [cur.factIds.operatingCashFlow, cur.factIds.netIncome],
+          p,
+        )
       : undefined;
   return {
     facts,

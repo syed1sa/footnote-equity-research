@@ -22,11 +22,15 @@ export function cagr(end: number | undefined, start: number | undefined, years: 
 
 export function average(a: number | undefined, b: number | undefined): number | undefined {
   if (isNum(a) && isNum(b)) return (a + b) / 2;
-  return isNum(a) ? a : isNum(b) ? b : undefined;
+  return undefined;
 }
 
 /** Return on an average balance: numerator / ((opening + closing) / 2). */
-export function returnOnAverage(num: number | undefined, closing: number | undefined, opening: number | undefined) {
+export function returnOnAverage(
+  num: number | undefined,
+  closing: number | undefined,
+  opening: number | undefined,
+) {
   const avg = average(closing, opening);
   if (!isNum(avg) || avg <= 0) return undefined;
   return safeDiv(num, avg);
@@ -81,7 +85,7 @@ export function highLow(prices: PriceSeriesPoint[]): { high: number; low: number
 }
 
 /** Keeps the last `days` calendar days of a price series. */
-export function lastNDays(prices: PriceSeriesPoint[], days: number): PriceSeriesPoint[] {
+export function lastNDays<T extends PriceSeriesPoint>(prices: T[], days: number): T[] {
   if (!prices.length) return [];
   const end = Date.parse(prices[prices.length - 1].date);
   const cutoff = end - days * 86_400_000;
@@ -89,7 +93,9 @@ export function lastNDays(prices: PriceSeriesPoint[], days: number): PriceSeries
 }
 
 /** Sum of the last four discrete quarters, only if they are consecutive (no gap over ~100 days). */
-export function trailingFour(quarters: { end: string; value: number }[]): { value: number; ends: string[] } | undefined {
+export function trailingFour(
+  quarters: { end: string; value: number }[],
+): { value: number; ends: string[] } | undefined {
   if (quarters.length < 4) return undefined;
   const last = quarters.slice(-4);
   for (let i = 1; i < 4; i++) {

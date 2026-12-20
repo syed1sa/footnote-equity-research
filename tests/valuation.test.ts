@@ -21,7 +21,10 @@ describe("discounted cash flow", () => {
   it("with zero growth everywhere equals a perpetuity", () => {
     // Constant FCF of 50 at 8% for ever is worth 50 / 0.08 = 625, whatever the forecast length.
     for (const years of [1, 5, 10]) {
-      expect(dcf(50, { growth: 0, discountRate: 0.08, terminalGrowth: 0, years })!.enterpriseValue).toBeCloseTo(625, 6);
+      expect(dcf(50, { growth: 0, discountRate: 0.08, terminalGrowth: 0, years })!.enterpriseValue).toBeCloseTo(
+        625,
+        6,
+      );
     }
   });
 
@@ -58,17 +61,47 @@ const row = (fy: number, o: Partial<AnnualRow>): AnnualRow => ({
 });
 
 describe("Piotroski F-score", () => {
-  const prev = row(2024, { revenue: 1000, grossProfit: 400, netIncome: 80, operatingCashFlow: 90, totalAssets: 1000, longTermDebt: 300, currentAssets: 300, currentLiabilities: 200, dilutedShares: 100 });
+  const prev = row(2024, {
+    revenue: 1000,
+    grossProfit: 400,
+    netIncome: 80,
+    operatingCashFlow: 90,
+    totalAssets: 1000,
+    longTermDebt: 300,
+    currentAssets: 300,
+    currentLiabilities: 200,
+    dilutedShares: 100,
+  });
 
   it("passes all nine tests for an improving company", () => {
-    const cur = row(2025, { revenue: 1200, grossProfit: 504, netIncome: 110, operatingCashFlow: 150, totalAssets: 1100, longTermDebt: 250, currentAssets: 360, currentLiabilities: 200, dilutedShares: 99 });
+    const cur = row(2025, {
+      revenue: 1200,
+      grossProfit: 504,
+      netIncome: 110,
+      operatingCashFlow: 150,
+      totalAssets: 1100,
+      longTermDebt: 250,
+      currentAssets: 360,
+      currentLiabilities: 200,
+      dilutedShares: 99,
+    });
     const t = piotroski(cur, prev);
     expect(t).toHaveLength(9);
     expect(t.filter((x) => x.pass).map((x) => x.key)).toHaveLength(9);
   });
 
   it("fails each test when the opposite happens", () => {
-    const cur = row(2025, { revenue: 900, grossProfit: 300, netIncome: -20, operatingCashFlow: -30, totalAssets: 1100, longTermDebt: 500, currentAssets: 200, currentLiabilities: 250, dilutedShares: 120 });
+    const cur = row(2025, {
+      revenue: 900,
+      grossProfit: 300,
+      netIncome: -20,
+      operatingCashFlow: -30,
+      totalAssets: 1100,
+      longTermDebt: 500,
+      currentAssets: 200,
+      currentLiabilities: 250,
+      dilutedShares: 120,
+    });
     const t = piotroski(cur, prev);
     expect(t.filter((x) => x.pass === false)).toHaveLength(9);
   });
@@ -89,14 +122,27 @@ describe("Piotroski F-score", () => {
 
   it("stores the accruals ratio on average assets", () => {
     const cur = row(2025, { netIncome: 110, operatingCashFlow: 150, totalAssets: 1100 });
-    const { facts } = computeQuality(new FactStore(), "T", [prev, cur]);
+    const store = new FactStore();
+    const prior = structuredClone(prev);
+    for (const r of [prior, cur]) {
+      for (const metric of ["operatingCashFlow", "totalAssets", "netIncome"] as const) {
+        r.factIds[metric] = store.add("T." + metric + "." + r.fy, metric, r[metric]!, "USD", {
+          kind: "sec-xbrl",
+          title: "Test",
+          provider: "Fixture",
+          end: r.periodEnd,
+        }).id;
+      }
+    }
+    const { facts } = computeQuality(store, "T", [prior, cur]);
+    expect(facts.accruals?.source.inputs?.map((id) => store.get(id)?.value)).toEqual([110, 150, 1100, 1000]);
     expect(facts.accruals!.value as number).toBeCloseTo((110 - 150) / 1050, 9);
     expect(facts.cashConversion!.value as number).toBeCloseTo(150 / 110, 9);
   });
 });
 
 describe("price sources", () => {
-  it("parses the Yahoo chart feed, preferring adjusted closes and skipping gaps", () => {
+  it("parses the Yahoo chart feed, keeping raw and adjusted closes separate", () => {
     const body = {
       chart: {
         result: [
@@ -109,8 +155,9 @@ describe("price sources", () => {
     };
     const pts = parseYahooChart(body);
     expect(pts).toEqual([
-      { date: "2025-12-08", close: 9.5 },
-      { date: "2025-12-10", close: 11.5 },
+      { date: "2025-12-08", close: 10, adjusted: 9.5 },
+      { date: "2025-12-09", close: 11 },
+      { date: "2025-12-10", close: 12, adjusted: 11.5 },
     ]);
     expect(parseYahooChart({})).toEqual([]);
   });
@@ -122,7 +169,11 @@ describe("price sources", () => {
 });
 
 describe("valuation and quality in the full demo report", async () => {
-  const r = await runResearch("ACME", () => {}, { sources: demoSources(), useLlm: false, peerTickers: DEMO_PEERS });
+  const r = await runResearch("ACME", () => {}, {
+    sources: demoSources(),
+    useLlm: false,
+    peerTickers: DEMO_PEERS,
+  });
   it("adds enterprise value as market cap plus debt minus cash", () => {
     const v = r.valuation!;
     expect(v.enterpriseValue).toBeCloseTo(v.marketCap + v.debt - v.cash, 0);
@@ -135,8 +186,10 @@ describe("valuation and quality in the full demo report", async () => {
   it("writes valuation and quality sentences that pass the fact-checker", () => {
     const ids = r.note.sections.map((s) => s.id);
     expect(ids).toContain("quality");
-    expect(r.note.sections.find((s) => s.id === "valuation")!.paragraphs[0].text).toMatch(/reverse discounted cash flow/);
-    expect(r.check.score).toBe(100);
+    expect(r.note.sections.find((s) => s.id === "valuation")!.paragraphs[0].text).toMatch(
+      /reverse discounted cash flow/,
+    );
+    expect(r.check.status).toBe("consistent");
     expect(r.check.issues).toEqual([]);
   });
   it("scores the demo company's quality tests", () => {

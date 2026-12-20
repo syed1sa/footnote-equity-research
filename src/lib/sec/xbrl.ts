@@ -1,3 +1,5 @@
+import { daysBetween } from "../finance/periods";
+export { daysBetween, adjacent } from "../finance/periods";
 import type { CompanyFactsFile, XbrlPoint } from "./edgar";
 import { filingIndexUrl } from "./edgar";
 
@@ -10,7 +12,6 @@ export const CONCEPTS = {
     "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax",
     "us-gaap:RevenueFromContractWithCustomerIncludingAssessedTax",
     "us-gaap:SalesRevenueNet",
-    "us-gaap:SalesRevenueGoodsNet",
     "ifrs-full:Revenue",
   ],
   costOfRevenue: [
@@ -52,12 +53,12 @@ export const CONCEPTS = {
   liabilitiesAndEquity: ["us-gaap:LiabilitiesAndStockholdersEquity", "ifrs-full:EquityAndLiabilities"],
   currentAssets: ["us-gaap:AssetsCurrent", "ifrs-full:CurrentAssets"],
   currentLiabilities: ["us-gaap:LiabilitiesCurrent", "ifrs-full:CurrentLiabilities"],
-  cash: [
-    "us-gaap:CashAndCashEquivalentsAtCarryingValue",
-    "us-gaap:CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
-    "ifrs-full:CashAndCashEquivalents",
-  ],
-  longTermDebt: ["us-gaap:LongTermDebtNoncurrent", "us-gaap:LongTermDebt"],
+  cash: ["us-gaap:CashAndCashEquivalentsAtCarryingValue", "ifrs-full:CashAndCashEquivalents"],
+  longTermDebt: ["us-gaap:LongTermDebtNoncurrent"],
+  currentDebt: ["us-gaap:LongTermDebtCurrent"],
+  shortBorrowings: ["us-gaap:ShortTermBorrowings", "us-gaap:CommercialPaper"],
+  interestPaid: ["us-gaap:InterestPaidNet", "us-gaap:InterestPaid"],
+  issuance: ["us-gaap:ProceedsFromIssuanceOfCommonStock"],
 } as const;
 
 export type LineItem = keyof typeof CONCEPTS;
@@ -72,12 +73,15 @@ export const INSTANT_ITEMS = new Set<LineItem>([
   "currentLiabilities",
   "cash",
   "longTermDebt",
+  "currentDebt",
+  "shortBorrowings",
 ]);
 
 const ANNUAL_FORMS = new Set(["10-K", "10-K/A", "20-F", "20-F/A", "40-F", "40-F/A", "10-KT"]);
 const QUARTER_FORMS = new Set(["10-Q", "10-Q/A"]);
 
 export interface Observation {
+  selection?: string;
   item: LineItem;
   concept: string;
   value: number;
@@ -91,16 +95,20 @@ export interface Observation {
 }
 
 const DAY = 86_400_000;
-export const daysBetween = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / DAY);
 
 /** Fiscal year label from a period end date (52/53-week years ending in early January belong to the prior year). */
-export function fiscalYearOf(end: string): number {
+export function fiscalYearOf(end: string, reported?: number): number {
+  if (reported && Number.isInteger(reported)) return reported;
   const d = new Date(end + "T00:00:00Z");
   const y = d.getUTCFullYear();
   return d.getUTCMonth() === 0 && d.getUTCDate() <= 10 ? y - 1 : y;
 }
 
-function pointsFor(facts: CompanyFactsFile, concept: string, preferUnits: string[]): { unit: string; points: XbrlPoint[] } | undefined {
+function pointsFor(
+  facts: CompanyFactsFile,
+  concept: string,
+  preferUnits: string[],
+): { unit: string; points: XbrlPoint[] } | undefined {
   const [taxonomy, name] = concept.split(":");
   const node = facts.facts?.[taxonomy]?.[name];
   if (!node) return undefined;
@@ -116,15 +124,65 @@ function unitsFor(item: LineItem): string[] {
   return ["USD"];
 }
 
-/** Keeps the latest-filed value for each period (so restatements win). */
-function latestByPeriod(points: XbrlPoint[], keyOf: (p: XbrlPoint) => string): Map<string, XbrlPoint> {
-  const out = new Map<string, XbrlPoint>();
-  for (const p of points) {
-    const k = keyOf(p);
-    const prev = out.get(k);
-    if (!prev || p.filed > prev.filed) out.set(k, p);
+// fy describes the filing, including its comparative periods. Bind it only
+// to that filing's own year end. Never stamp comparative values with its FY.
+export function issuerCalendar(facts: CompanyFactsFile) {
+  const labels = new Map<string, number>();
+  for (const c of [...CONCEPTS.revenue, ...CONCEPTS.netIncome, ...CONCEPTS.totalAssets]) {
+    for (const p of pointsFor(facts, c, ["USD"])?.points ?? []) {
+      const lag = daysBetween(p.end, p.filed);
+      if (
+        ANNUAL_FORMS.has(p.form) &&
+        p.form !== "10-KT" &&
+        p.fy &&
+        lag >= 0 &&
+        lag < 190 &&
+        Math.abs(+p.end.slice(0, 4) - p.fy) <= 1 &&
+        (!p.start || daysBetween(p.start, p.end) >= 340)
+      )
+        labels.set(p.end, +p.fy);
+    }
   }
-  return out;
+  return labels;
+}
+
+function choose(item: LineItem, group: Observation[], warnings: string[]) {
+  // Totals may supersede historical aliases. Component amounts and
+  // differently scoped earnings are not interchangeable with totals.
+  const rank = (o: Observation) =>
+    /GoodsNet|AvailableToCommon|ContinuingOperations|AttributableToOwners/.test(o.concept) ? 1 : 0;
+  const prefer = group.filter(
+    (o) =>
+      item !== "shortBorrowings" ||
+      !group.some((g) => g.concept.endsWith(":ShortTermBorrowings")) ||
+      o.concept.endsWith(":ShortTermBorrowings"),
+  );
+  prefer.sort((a, b) => rank(a) - rank(b) || b.filed.localeCompare(a.filed));
+  const best = prefer[0];
+  const incompatible =
+    rank(best) > 0 ||
+    prefer.some(
+      (o) =>
+        o.start !== best.start ||
+        o.end !== best.end ||
+        (o.value !== best.value &&
+          (o.filed === best.filed ||
+            rank(o) !== rank(best) ||
+            o.concept.split(":")[0] !== best.concept.split(":")[0] ||
+            (o.concept !== best.concept &&
+              (item !== "revenue" || /IncludingAssessedTax/.test(o.concept + best.concept))))),
+    );
+  if (incompatible) {
+    warnings.push(
+      `Review ${item} ending ${best.end} — incompatible observations (${prefer.map((o) => o.concept + " " + o.value).join(", ")}). Amount withheld.`,
+    );
+    return;
+  }
+  if (group.length > 1)
+    best.selection =
+      "Selected latest comparable filing and preferred aggregate. Candidates: " +
+      group.map((o) => o.concept + " " + o.filed + " " + o.value + " (" + o.accession + ")").join(", ");
+  return best;
 }
 
 function toObservation(item: LineItem, concept: string, unit: string, p: XbrlPoint, cik: string): Observation {
@@ -146,24 +204,31 @@ function toObservation(item: LineItem, concept: string, unit: string, p: XbrlPoi
  * Annual observations for one line item, keyed by fiscal year.
  * Flows need a ~1 year duration; instants need to come from an annual report.
  */
-export function annualSeries(facts: CompanyFactsFile, item: LineItem, cik: string): Map<number, Observation> {
+export function annualSeries(
+  facts: CompanyFactsFile,
+  item: LineItem,
+  cik: string,
+  warnings: string[] = [],
+  calendar = issuerCalendar(facts),
+): Map<number, Observation> {
   const out = new Map<number, Observation>();
+  const groups = new Map<number, Observation[]>();
   for (const concept of CONCEPTS[item]) {
     const found = pointsFor(facts, concept, unitsFor(item));
     if (!found) continue;
-    const annual = found.points.filter((p) => {
-      if (!ANNUAL_FORMS.has(p.form)) return false;
-      if (INSTANT_ITEMS.has(item)) return !p.start;
-      if (!p.start) return false;
-      const d = daysBetween(p.start, p.end);
-      return d >= 340 && d <= 380;
-    });
-    const byEnd = latestByPeriod(annual, (p) => `${p.start ?? ""}|${p.end}`);
-    for (const p of byEnd.values()) {
-      const fy = fiscalYearOf(p.end);
-      // Earlier concept in the priority list wins for the same year.
-      if (!out.has(fy)) out.set(fy, toObservation(item, concept, found.unit, p, cik));
+    for (const p of found.points) {
+      if (!ANNUAL_FORMS.has(p.form) || p.form === "10-KT" || !Number.isFinite(p.val)) continue;
+      const days = p.start ? daysBetween(p.start, p.end) : 0;
+      if (INSTANT_ITEMS.has(item) ? !!p.start : !(days >= 340 && days <= 380)) continue;
+      const fy = fiscalYearOf(p.end, calendar.get(p.end));
+      const list = groups.get(fy) ?? [];
+      list.push(toObservation(item, concept, found.unit, p, cik));
+      groups.set(fy, list);
     }
+  }
+  for (const [fy, group] of groups) {
+    const selected = choose(item, group, warnings);
+    if (selected) out.set(fy, selected);
   }
   return out;
 }
@@ -171,15 +236,22 @@ export function annualSeries(facts: CompanyFactsFile, item: LineItem, cik: strin
 export interface QuarterObs extends Observation {
   label: string;
   derived?: boolean;
+  operands?: [Observation, Observation];
 }
 
 /**
  * Discrete quarterly values for a flow item. Q4 is rarely reported on its
  * own, so it is derived as the fiscal year total minus the first nine months.
  */
-export function quarterlySeries(facts: CompanyFactsFile, item: LineItem, cik: string): QuarterObs[] {
+export function quarterlySeries(
+  facts: CompanyFactsFile,
+  item: LineItem,
+  cik: string,
+  warnings: string[] = [],
+): QuarterObs[] {
   if (INSTANT_ITEMS.has(item)) return [];
   const annual = annualSeries(facts, item, cik);
+  const groups = new Map<string, Observation[]>();
   const quarters = new Map<string, QuarterObs>();
   const nineMonths = new Map<string, Observation>();
 
@@ -187,26 +259,40 @@ export function quarterlySeries(facts: CompanyFactsFile, item: LineItem, cik: st
     const found = pointsFor(facts, concept, unitsFor(item));
     if (!found) continue;
     const qs = found.points.filter((p) => p.start && (QUARTER_FORMS.has(p.form) || ANNUAL_FORMS.has(p.form)));
-    const latest = latestByPeriod(qs, (p) => `${p.start}|${p.end}`);
-    for (const p of latest.values()) {
+    for (const p of qs) {
       const d = daysBetween(p.start!, p.end);
-      if (d >= 80 && d <= 100 && !quarters.has(p.end)) {
-        quarters.set(p.end, { ...toObservation(item, concept, found.unit, p, cik), label: "" });
-      } else if (d >= 260 && d <= 285 && !nineMonths.has(p.end)) {
-        nineMonths.set(p.end, toObservation(item, concept, found.unit, p, cik));
-      }
+      if (!Number.isFinite(p.val) || p.form === "10-KT") continue;
+      const key = (d >= 80 && d <= 100 ? "Q" : d >= 260 && d <= 285 ? "M" : "") + p.end;
+      if (!/^[QM]/.test(key)) continue;
+      const list = groups.get(key) ?? [];
+      list.push(toObservation(item, concept, found.unit, p, cik));
+      groups.set(key, list);
     }
+  }
+  for (const [key, list] of groups) {
+    const obs = choose(item, list, warnings);
+    if (!obs) continue;
+    if (key.startsWith("Q")) quarters.set(obs.end, { ...obs, label: "" });
+    else nineMonths.set(obs.end, obs);
   }
 
   // Derive Q4 = FY - 9M where the 9M period starts on the same day as the year.
   for (const [, fy] of annual) {
-    if (quarters.has(fy.end) || !fy.start) continue;
+    if (groups.has("Q" + fy.end) || !fy.start) continue;
     const nine = [...nineMonths.values()].find((n) => n.start === fy.start);
-    if (!nine || item === "epsDiluted") continue; // EPS does not subtract cleanly.
+    if (
+      !nine ||
+      nine.concept !== fy.concept ||
+      daysBetween(nine.end, fy.end) < 80 ||
+      daysBetween(nine.end, fy.end) > 101 ||
+      item === "epsDiluted"
+    )
+      continue; // EPS does not subtract cleanly.
     quarters.set(fy.end, {
       ...fy,
       value: fy.value - nine.value,
-      start: nine.end,
+      start: new Date(Date.parse(nine.end) + DAY).toISOString().slice(0, 10),
+      operands: [fy, nine],
       derived: true,
       label: "",
     });
@@ -214,20 +300,14 @@ export function quarterlySeries(facts: CompanyFactsFile, item: LineItem, cik: st
 
   const sorted = [...quarters.values()].sort((a, b) => a.end.localeCompare(b.end));
   // Label quarters relative to the fiscal year they fall in.
-  const fyEnds = [...annual.values()].map((o) => o.end).sort();
   for (const q of sorted) {
-    let fyEnd = fyEnds.find((e) => e >= q.end);
-    let fy: number;
-    if (fyEnd) fy = fiscalYearOf(fyEnd);
-    else {
-      // Quarter of a fiscal year not yet closed: extend the last year end by 12 months.
-      const last = fyEnds[fyEnds.length - 1];
-      fy = last ? fiscalYearOf(last) + Math.ceil(daysBetween(last, q.end) / 366 + 0.001) : fiscalYearOf(q.end);
-      fyEnd = last;
-    }
-    const prevEnd = fyEnds.filter((e) => e < q.end).pop();
-    const n = prevEnd ? Math.min(4, Math.max(1, Math.round(daysBetween(prevEnd, q.end) / 91))) : 0;
-    q.label = n ? `Q${n} FY${fy}` : `Q? FY${fy}`;
+    const period = [...annual].find(([, o]) => o.start && o.start <= q.start! && o.end >= q.end);
+    const prev = [...annual].filter(([, o]) => o.end < q.end).sort((a, b) => b[1].end.localeCompare(a[1].end))[0];
+    const elapsed = prev ? daysBetween(prev[1].end, q.end) : Infinity;
+    if (period)
+      q.label = `Q${Math.min(4, Math.max(1, Math.round((daysBetween(period[1].start!, q.end) + 1) / 91)))} FY${period[0]}`;
+    else if (prev && elapsed <= 375) q.label = `Q${Math.max(1, Math.round(elapsed / 91))} FY${prev[0] + 1}`;
+    else q.label = "Quarter ended " + q.end;
   }
   return sorted;
 }
@@ -237,14 +317,14 @@ export function latestSharesOutstanding(facts: CompanyFactsFile, cik: string): O
   const node = facts.facts?.dei?.EntityCommonStockSharesOutstanding;
   const pts = node?.units?.shares;
   if (!pts?.length) return undefined;
-  // Some companies report several share classes on the same date: sum them.
+  // A cover-page sum cannot establish which security the quote represents.
   const latestEnd = pts.reduce((m, p) => (p.end > m ? p.end : m), "");
   const sameDate = pts.filter((p) => p.end === latestEnd);
   const latestFiled = sameDate.reduce((m, p) => (p.filed > m ? p.filed : m), "");
   const rows = sameDate.filter((p) => p.filed === latestFiled);
-  const uniq = new Map(rows.map((p) => [`${p.val}`, p]));
-  const total = [...uniq.values()].reduce((s, p) => s + p.val, 0);
+  if (rows.length !== 1 || !(rows[0].val > 0) || !Number.isFinite(rows[0].val)) return undefined;
   const p = rows[0];
+  const total = p.val;
   return {
     item: "dilutedShares",
     concept: "dei:EntityCommonStockSharesOutstanding",
@@ -258,21 +338,47 @@ export function latestSharesOutstanding(facts: CompanyFactsFile, cik: string): O
   };
 }
 
-/** Returns true if the company reports at least one core item in USD. */
-export function hasUsdFinancials(facts: CompanyFactsFile): boolean {
-  for (const c of [...CONCEPTS.revenue, ...CONCEPTS.netIncome, ...CONCEPTS.totalAssets]) {
-    const [t, n] = c.split(":");
-    if (facts.facts?.[t]?.[n]?.units?.USD?.length) return true;
+export function currencyCoverage(facts: CompanyFactsFile) {
+  const periods = new Map<string, Set<string>>();
+  for (const concept of [...CONCEPTS.revenue, ...CONCEPTS.netIncome, ...CONCEPTS.totalAssets]) {
+    const [t, n] = concept.split(":");
+    for (const [unit, points] of Object.entries(facts.facts?.[t]?.[n]?.units ?? {})) {
+      if (!/^[A-Z]{3}$/.test(unit)) continue;
+      for (const p of points)
+        if (ANNUAL_FORMS.has(p.form) || QUARTER_FORMS.has(p.form)) {
+          const s = periods.get(p.end) ?? new Set<string>();
+          s.add(unit);
+          periods.set(p.end, s);
+        }
+    }
   }
-  return false;
+  return periods;
+}
+export function hasUsdFinancials(facts: CompanyFactsFile) {
+  const latest = [...currencyCoverage(facts)].sort(([a], [b]) => b.localeCompare(a))[0];
+  return !!latest && latest[1].size === 1 && latest[1].has("USD");
 }
 
-/** Currencies a company reports in, for a clear message when it is not USD. */
-export function reportingCurrencies(facts: CompanyFactsFile): string[] {
-  const set = new Set<string>();
-  for (const c of [...CONCEPTS.revenue, ...CONCEPTS.totalAssets]) {
-    const [t, n] = c.split(":");
-    for (const u of Object.keys(facts.facts?.[t]?.[n]?.units ?? {})) set.add(u);
+export function filingBalance(facts: CompanyFactsFile, cik: string, annualEnd: string, warnings: string[]) {
+  let end = annualEnd;
+  const items: Partial<Record<LineItem, Observation>> = {};
+  for (const name of [...CONCEPTS.totalAssets, ...CONCEPTS.revenue, ...CONCEPTS.netIncome]) {
+    for (const p of pointsFor(facts, name, ["USD"])?.points ?? [])
+      if (QUARTER_FORMS.has(p.form) && p.end > end) end = p.end;
   }
-  return [...set];
+  for (const k of ["cash", "longTermDebt", "currentDebt", "shortBorrowings"] as const) {
+    const list = CONCEPTS[k].flatMap((c) =>
+      (pointsFor(facts, c, ["USD"])?.points ?? [])
+        .filter(
+          (p) =>
+            p.end === end &&
+            !p.start &&
+            Number.isFinite(p.val) &&
+            (end === annualEnd ? ANNUAL_FORMS : QUARTER_FORMS).has(p.form),
+        )
+        .map((p) => toObservation(k, c, "USD", p, cik)),
+    );
+    if (list.length) items[k] = choose(k, list, warnings);
+  }
+  return { items, end };
 }

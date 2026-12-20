@@ -10,5 +10,5 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function ResearchPage({ params }: Props) {
   const { ticker } = await params;
-  return <ResearchRunner ticker={decodeURIComponent(ticker).toUpperCase()} />;
+  return <ResearchRunner key={ticker} ticker={decodeURIComponent(ticker).toUpperCase()} />;
 }

@@ -1,104 +1,150 @@
 "use client";
-
-import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-
-interface Suggestion {
-  ticker: string;
-  name: string;
-  exchange?: string;
-}
-
-export function SearchBox({ autoFocus = false, size = "lg" }: { autoFocus?: boolean; size?: "lg" | "sm" }) {
+import { useRouter } from "next/navigation";
+import { Access } from "./Access";
+type Match = { ticker: string; exchange: string; name: string; cik: string };
+export function SearchBox() {
   const router = useRouter();
-  const [q, setQ] = useState("");
-  const [items, setItems] = useState<Suggestion[]>([]);
-  const [active, setActive] = useState(0);
-  const [open, setOpen] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-
+  const [q, setQ] = useState(""),
+    [matches, setMatches] = useState<Match[]>([]),
+    [idx, setIdx] = useState(-1);
+  const [message, setMessage] = useState(""),
+    [login, setLogin] = useState(false),
+    [attempt, setAttempt] = useState(0);
+  const version = useRef(0);
+  const input = useRef<HTMLInputElement>(null);
+  function clear() {
+    version.current++;
+    setIdx(-1);
+    setMatches([]);
+    setMessage("");
+    setLogin(false);
+  }
   useEffect(() => {
-    clearTimeout(timer.current);
-    if (!q.trim()) {
-      setItems([]);
-      return;
-    }
-    timer.current = setTimeout(async () => {
+    if (!q.trim()) return;
+    const versionAtStart = version.current;
+    const ctrl = new AbortController();
+    const timer = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
-        const body = await res.json();
-        setItems(body.results ?? []);
-        setActive(0);
+        const response = await fetch("/api/search?q=" + encodeURIComponent(q.trim()), {
+          signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(15000)]),
+        });
+        const { results, error } = await response.json();
+        if (version.current !== versionAtStart || ctrl.signal.aborted) return;
+        if (response.status === 401) {
+          setMessage("");
+          setLogin(true);
+          return;
+        }
+        if (!response.ok) {
+          setMessage(error ?? "Search unavailable.");
+          return;
+        }
+        setMatches(results);
+        setMessage(
+          results.length ? results.length + " matches. Select a company to open it." : "No matching issuer.",
+        );
       } catch {
-        setItems([]);
+        if (!ctrl.signal.aborted && version.current === versionAtStart)
+          setMessage("Company search unavailable. Try again.");
       }
-    }, 180);
-  }, [q]);
-
-  const go = (t: string) => {
-    if (!t.trim()) return;
-    setOpen(false);
-    router.push(`/research/${encodeURIComponent(t.trim().toUpperCase())}`);
-  };
-
-  const big = size === "lg";
+    }, 220);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [q, attempt]);
+  function choose(m: Match) {
+    clear();
+    router.push("/research/" + encodeURIComponent(m.ticker));
+  }
   return (
-    <div className="relative w-full">
+    <div className="relative text-left">
       <form
+        className="flex rounded-xl border border-ink-300 bg-white p-1.5 focus-within:border-accent-600"
         onSubmit={(e) => {
           e.preventDefault();
-          go(items[active]?.ticker ?? q);
+          const selected = matches[idx] ?? matches.find((m) => m.ticker === q.trim().toUpperCase());
+          if (selected) choose(selected);
+          else if (!matches.length) {
+            setMessage("Searching…");
+            setAttempt((n) => n + 1);
+          } else setMessage("Select the issuer and share class first.");
         }}
-        className={`flex items-center gap-2 rounded-xl border border-ink-300 bg-white shadow-sm focus-within:border-accent-500 focus-within:ring-4 focus-within:ring-accent-100 ${big ? "p-2" : "p-1"}`}
       >
-        <svg className="ml-2 h-5 w-5 shrink-0 text-ink-500" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8">
-          <circle cx="9" cy="9" r="6" />
-          <path d="m14 14 4 4" strokeLinecap="round" />
-        </svg>
         <input
-          autoFocus={autoFocus}
+          className="min-w-0 flex-1 rounded-md px-3 text-base"
+          ref={input}
+          required
+          maxLength={80}
+          placeholder="Company or ticker"
+          aria-label="Company or ticker"
+          autoComplete="off"
+          role="combobox"
+          aria-expanded={!!matches.length}
+          aria-controls="issuers"
+          aria-activedescendant={idx >= 0 ? "match-" + idx : undefined}
+          aria-autocomplete="list"
           value={q}
           onChange={(e) => {
+            clear();
             setQ(e.target.value);
-            setOpen(true);
+            if (e.target.value.trim()) setMessage("Searching…");
           }}
-          onFocus={() => setOpen(true)}
-          onBlur={() => setTimeout(() => setOpen(false), 150)}
           onKeyDown={(e) => {
-            if (e.key === "ArrowDown") setActive((a) => Math.min(a + 1, items.length - 1));
-            if (e.key === "ArrowUp") setActive((a) => Math.max(a - 1, 0));
+            if (e.key === "Escape") {
+              e.preventDefault();
+              clear();
+            }
+            if (matches.length && ["ArrowUp", "ArrowDown"].includes(e.key)) {
+              e.preventDefault();
+              setIdx((i) =>
+                i < 0
+                  ? e.key === "ArrowDown"
+                    ? 0
+                    : matches.length - 1
+                  : (matches.length + i + (e.key === "ArrowDown" ? 1 : -1)) % matches.length,
+              );
+            }
           }}
-          placeholder="Ticker or company name, e.g. NVDA or Microsoft"
-          className={`w-full bg-transparent outline-none placeholder:text-ink-500 ${big ? "py-2 text-lg" : "py-1 text-sm"}`}
-          aria-label="Company"
         />
-        <button
-          type="submit"
-          className={`shrink-0 rounded-lg bg-ink-900 font-medium text-white transition hover:bg-ink-800 ${big ? "px-5 py-2.5 text-sm" : "px-3 py-1.5 text-xs"}`}
-        >
-          Run research
-        </button>
+        <button className="btn primary">Search</button>
       </form>
-      {open && items.length > 0 && (
-        <ul className="absolute z-20 mt-2 w-full overflow-hidden rounded-xl border border-ink-300 bg-white shadow-lg">
-          {items.map((s, i) => (
-            <li key={s.ticker}>
-              <button
-                type="button"
-                onMouseDown={() => go(s.ticker)}
-                onMouseEnter={() => setActive(i)}
-                className={`flex w-full items-center justify-between px-4 py-2.5 text-left text-sm ${i === active ? "bg-ink-100" : ""}`}
-              >
-                <span>
-                  <span className="mr-3 font-mono font-semibold">{s.ticker}</span>
-                  <span className="text-ink-700">{s.name}</span>
-                </span>
-                <span className="text-xs text-ink-500">{s.exchange}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
+      <p className="mt-2 text-sm text-ink-700" role="status">
+        {message}
+      </p>
+      {login && (
+        <Access
+          onSuccess={() => {
+            setLogin(false);
+            setAttempt((n) => n + 1);
+            input.current?.focus();
+          }}
+        />
       )}
+      <ul
+        role="listbox"
+        id="issuers"
+        aria-label="Matching issuers"
+        hidden={!matches.length}
+        className="card mt-2 divide-y divide-ink-100"
+      >
+        {matches.map((m, i) => (
+          <li
+            key={m.ticker}
+            id={"match-" + i}
+            role="option"
+            aria-selected={i === idx}
+            className={"cursor-pointer px-4 py-3 text-sm hover:bg-ink-100 " + (idx === i ? "bg-accent-100" : "")}
+            onClick={() => choose(m)}
+          >
+            <b>{m.ticker}</b> · {m.name}
+            <span className="block text-xs text-ink-700">
+              {m.exchange} · CIK {m.cik}
+            </span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

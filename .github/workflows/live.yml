@@ -1,0 +1,35 @@
+name: SEC accounting checks
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "24 10 * * 2"
+permissions:
+  contents: read
+concurrency:
+  group: footnote-sec-check
+  cancel-in-progress: false
+jobs:
+  statements:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run eval:live
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          REDIS_REST_URL: ${{ secrets.REDIS_REST_URL }}
+          REDIS_REST_TOKEN: ${{ secrets.REDIS_REST_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sec-accounting-results
+          path: live-results.json
+          if-no-files-found: warn
+          retention-days: 30

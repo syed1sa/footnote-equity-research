@@ -5,19 +5,41 @@ export interface PriceResult {
   provider: string;
   url: string;
   points: PricePoint[];
+  currency?: string;
+  basis?: "raw" | "unknown";
+  asOf?: string;
+  fallback?: boolean;
+  splitDates?: string[];
 }
 
 const isoDaysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
 
-function clean(points: PricePoint[]): PricePoint[] {
-  return points
-    .filter((p) => p.date && Number.isFinite(p.close) && p.close > 0)
-    .sort((a, b) => a.date.localeCompare(b.date));
+export function clean(points: PricePoint[]): PricePoint[] {
+  const unique = new Map<string, PricePoint>();
+  for (const p of points)
+    if (
+      /^\d{4}-\d\d-\d\d$/.test(p.date) &&
+      Number.isFinite(Date.parse(p.date)) &&
+      Number.isFinite(p.close) &&
+      p.close > 0
+    )
+      unique.set(p.date, p);
+  return [...unique.values()].sort((a, b) => a.date.localeCompare(b.date));
 }
 
 /** Tiingo daily prices: [{ date, close, adjClose }]. */
-export function parseTiingo(rows: { date: string; close?: number; adjClose?: number }[]): PricePoint[] {
-  return clean(rows.map((r) => ({ date: r.date.slice(0, 10), close: Number(r.adjClose ?? r.close) })));
+export function parseTiingo(
+  rows: { date: string; close?: number; adjClose?: number; splitFactor?: number; divCash?: number }[],
+): PricePoint[] {
+  return clean(
+    rows.map((r) => ({
+      date: r.date.slice(0, 10),
+      close: Number(r.close),
+      adjusted: r.adjClose,
+      split: r.splitFactor,
+      dividend: r.divCash,
+    })),
+  );
 }
 
 /** Financial Modeling Prep: stable endpoint returns an array; the legacy one wraps it in `historical`. */
@@ -26,7 +48,8 @@ export function parseFmp(body: unknown): PricePoint[] {
   return clean(
     (rows as { date: string; price?: number; close?: number; adjClose?: number }[]).map((r) => ({
       date: String(r.date).slice(0, 10),
-      close: Number(r.adjClose ?? r.close ?? r.price),
+      close: Number(r.close ?? r.price),
+      adjusted: r.adjClose,
     })),
   );
 }
@@ -34,7 +57,11 @@ export function parseFmp(body: unknown): PricePoint[] {
 /** Stooq CSV: Date,Open,High,Low,Close,Volume */
 export function parseStooqCsv(csv: string): PricePoint[] {
   const lines = csv.trim().split(/\r?\n/);
-  const header = lines.shift()?.split(",").map((h) => h.trim().toLowerCase()) ?? [];
+  const header =
+    lines
+      .shift()
+      ?.split(",")
+      .map((h) => h.trim().toLowerCase()) ?? [];
   const di = header.indexOf("date");
   const ci = header.indexOf("close");
   if (di < 0 || ci < 0) return [];
@@ -53,8 +80,15 @@ export function parseYahooChart(body: unknown): PricePoint[] {
   };
   const r = (body as Chart)?.chart?.result?.[0];
   const ts = r?.timestamp ?? [];
-  const closes = r?.indicators?.adjclose?.[0]?.adjclose ?? r?.indicators?.quote?.[0]?.close ?? [];
-  return clean(ts.map((t, i) => ({ date: new Date(t * 1000).toISOString().slice(0, 10), close: Number(closes[i] ?? NaN) })));
+  const closes = r?.indicators?.quote?.[0]?.close ?? [];
+  const adjusted = r?.indicators?.adjclose?.[0]?.adjclose;
+  return clean(
+    ts.map((t, i) => ({
+      date: new Date(t * 1000).toISOString().slice(0, 10),
+      close: Number(closes[i] ?? NaN),
+      adjusted: adjusted?.[i] ?? undefined,
+    })),
+  );
 }
 
 /** Stooq answers with an HTML page instead of CSV when it wants an API key (since early 2026). */
@@ -63,21 +97,39 @@ export const looksLikeHtml = (text: string) => /^\s*</.test(text);
 /**
  * Daily closes for about the last two years. Tries the keyed providers first
  * (Tiingo, then FMP, then Stooq with a key), then Yahoo Finance's public chart
- * feed, then Stooq without a key. Tiingo's free key is the dependable choice.
+ * feed, then Stooq without a key. An unknown currency or basis is never silently assumed.
  */
 export async function loadPrices(ticker: string): Promise<PriceResult | undefined> {
   const t = ticker.toUpperCase();
   const errors: string[] = [];
+  let unconfirmed: PriceResult | undefined;
 
   if (process.env.TIINGO_API_KEY) {
     const url = `https://api.tiingo.com/tiingo/daily/${encodeURIComponent(t.replace(".", "-"))}/prices?startDate=${isoDaysAgo(800)}`;
     try {
-      const rows = await fetchCached<{ date: string; close: number; adjClose: number }[]>(
+      const rows = await fetchCached<{ date: string; close: number; adjClose: number; currency?: string }[]>(
         `${url}&token=${process.env.TIINGO_API_KEY}`,
         { revalidate: 3600 },
       );
       const points = parseTiingo(rows);
-      if (points.length) return { provider: "Tiingo", url: `https://www.tiingo.com/${t.toLowerCase()}/overview`, points };
+      if (points.length && rows.every((r) => r.currency === "USD"))
+        return {
+          provider: "Tiingo",
+          basis: "raw",
+          currency: "USD",
+          splitDates: points.filter((p) => p.split && p.split !== 1).map((p) => p.date),
+          url: `https://www.tiingo.com/${t.toLowerCase()}/overview`,
+          points,
+        };
+      if (points.length) {
+        unconfirmed = {
+          provider: "Tiingo",
+          basis: "raw",
+          url: "https://www.tiingo.com/" + t.toLowerCase() + "/overview",
+          points,
+        };
+      }
+      errors.push(points.length ? "Tiingo currency unavailable" : "Tiingo empty");
     } catch (e) {
       errors.push(`Tiingo: ${(e as Error).message}`);
     }
@@ -88,7 +140,15 @@ export async function loadPrices(ticker: string): Promise<PriceResult | undefine
     try {
       const body = await fetchCached(`${url}&apikey=${process.env.FMP_API_KEY}`, { revalidate: 3600 });
       const points = parseFmp(body);
-      if (points.length) return { provider: "Financial Modeling Prep", url: `https://financialmodelingprep.com/financial-summary/${t}`, points };
+      if (points.length)
+        unconfirmed ??= {
+          provider: "Financial Modeling Prep",
+          basis: "unknown",
+          fallback: !!errors.length,
+          url: `https://financialmodelingprep.com/financial-summary/${t}`,
+          points,
+        };
+      errors.push(points.length ? "FMP quote basis unconfirmed" : "FMP empty");
     } catch (e) {
       errors.push(`FMP: ${(e as Error).message}`);
     }
@@ -105,7 +165,14 @@ export async function loadPrices(ticker: string): Promise<PriceResult | undefine
         return undefined;
       }
       const points = parseStooqCsv(csv);
-      if (points.length) return { provider: "Stooq", url: `https://stooq.com/q/?s=${stooqSymbol}`, points };
+      if (points.length)
+        return {
+          provider: "Stooq",
+          basis: "unknown" as const,
+          fallback: !!errors.length,
+          url: `https://stooq.com/q/?s=${stooqSymbol}`,
+          points,
+        };
       errors.push("Stooq: no rows");
     } catch (e) {
       errors.push(`Stooq: ${(e as Error).message}`);
@@ -115,24 +182,53 @@ export async function loadPrices(ticker: string): Promise<PriceResult | undefine
 
   if (stooqKey) {
     const r = await tryStooq();
-    if (r) return r;
+    if (r) {
+      unconfirmed ??= r;
+      errors.push("Stooq basis unconfirmed");
+    }
   }
 
   const yahoo = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(t.replace(".", "-"))}?range=2y&interval=1d&events=div%2Csplit`;
   try {
-    const body = await fetchCached(yahoo, { revalidate: 3600, headers: { "User-Agent": "Mozilla/5.0 (compatible; Footnote research app)", Accept: "application/json" } });
+    const body = await fetchCached<{
+      chart?: {
+        result?: { meta?: { currency?: string }; events?: { splits?: Record<string, { date: number }> } }[];
+      };
+    }>(yahoo, {
+      revalidate: 3600,
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; Footnote research app)", Accept: "application/json" },
+    });
     const points = parseYahooChart(body);
-    if (points.length) return { provider: "Yahoo Finance", url: `https://finance.yahoo.com/quote/${t.replace(".", "-")}/history`, points };
+    const result = body.chart?.result?.[0];
+    if (errors.length)
+      console.info("quote fallback", {
+        from: errors.map((msg) => msg.split(/[: ]/)[0]),
+        to: "Yahoo Finance",
+        tradeDate: points.at(-1)?.date,
+      });
+    if (points.length)
+      return {
+        provider: "Yahoo Finance",
+        fallback: !!errors.length,
+        basis: "raw",
+        currency: result?.meta?.currency,
+        splitDates: Object.values(result?.events?.splits ?? {}).map((s) =>
+          new Date(s.date * 1000).toISOString().slice(0, 10),
+        ),
+        url: `https://finance.yahoo.com/quote/${t.replace(".", "-")}/history`,
+        points,
+      };
     errors.push("Yahoo: no rows");
   } catch (e) {
     errors.push(`Yahoo: ${(e as Error).message}`);
   }
 
-  if (!stooqKey) {
+  if (!stooqKey && !unconfirmed) {
     const r = await tryStooq();
     if (r) return r;
   }
 
-  if (errors.length) console.warn(`[prices] ${t}: ${errors.join("; ")}`);
-  return undefined;
+  if (errors.length)
+    console.warn("quotes unavailable or unconfirmed", { providers: errors.map((msg) => msg.split(/[: ]/)[0]) });
+  return unconfirmed;
 }

@@ -1,45 +1,72 @@
 import { runResearch, PipelineError } from "@/lib/pipeline";
 import { checkAccess } from "@/lib/guard";
+import { runs } from "@/lib/runtime";
 import type { PipelineEvent } from "@/lib/types";
 import { demoSources, DEMO_PEERS } from "@/lib/evals/fixtures";
-
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-// Vercel allows up to 300 seconds with Fluid compute; a full report usually takes 30 to 90.
 export const maxDuration = 300;
-
-/** Streams pipeline events as newline-delimited JSON, ending with the report. */
 export async function POST(req: Request) {
-  let query = "";
-  let demo = false;
-  try {
-    const body = await req.json();
-    query = String(body?.query ?? "").slice(0, 80);
-    demo = body?.demo === true;
-  } catch {
-    /* handled below */
-  }
-  // The demo uses built-in data and no AI key, so it needs no access code.
-  const gate = checkAccess(req, { requireCode: !demo });
-  if (!gate.ok) return Response.json({ error: gate.message }, { status: gate.status });
-  if (!demo && !query.trim()) return Response.json({ error: "Send { query: 'TICKER' }." }, { status: 400 });
-
+  const payload = await req.json().catch(() => null);
+  const demo = payload?.demo === true,
+    query = String(payload?.query ?? "").trim();
+  const gate = await checkAccess(req, demo ? "demo" : "report");
+  if (gate) return gate;
+  if (!demo && !/^[A-Za-z0-9.-]{1,12}$/.test(query))
+    return Response.json({ error: "Select an exact ticker." }, { status: 400 });
+  const id = crypto.randomUUID(),
+    controller = new AbortController();
+  const signal = AbortSignal.any([req.signal, controller.signal, AbortSignal.timeout(245000)]);
   const encoder = new TextEncoder();
+  let terminal = false;
   const stream = new ReadableStream({
-    async start(controller) {
-      const send = (e: PipelineEvent) => controller.enqueue(encoder.encode(JSON.stringify(e) + "\n"));
-      try {
-        if (demo) await runResearch("ACME", send, { sources: demoSources(), useLlm: false, peerTickers: DEMO_PEERS, paceMs: 500 });
-        else await runResearch(query, send);
-      } catch (e) {
-        const message = e instanceof PipelineError ? e.message : `Something went wrong: ${(e as Error).message}`;
-        send({ type: "error", message });
-      } finally {
-        controller.close();
-      }
+    start(out) {
+      const send = (e: PipelineEvent) => {
+        if (terminal) return;
+        out.enqueue(encoder.encode(JSON.stringify(e) + "\n"));
+        if (e.type === "result" || e.type === "error") {
+          terminal = true;
+          out.close();
+        }
+      };
+      signal.addEventListener(
+        "abort",
+        () => send({ type: "error", message: "The run was interrupted or timed out. Try again." }),
+        { once: true },
+      );
+      void runs.run({ signal, id }, async () => {
+        try {
+          if (demo)
+            await runResearch("ACME", send, {
+              sources: demoSources(0.22),
+              peerTickers: DEMO_PEERS,
+              useLlm: false,
+            });
+          else await runResearch(query, send);
+        } catch (e) {
+          send({
+            type: "error",
+            message:
+              e instanceof PipelineError
+                ? e.message
+                : "Research could not finish. Check provider availability and retry.",
+          });
+        } finally {
+          if (!terminal) send({ type: "error", message: "Incomplete research response." });
+          controller.abort();
+        }
+      });
+    },
+    cancel() {
+      terminal = true;
+      controller.abort();
     },
   });
   return new Response(stream, {
-    headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" },
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Run-Id": id,
+    },
   });
 }

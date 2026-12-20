@@ -1,15 +1,28 @@
 import { checkNote } from "./checker";
 import { FactStore } from "./facts";
-import { annualisedVolatility, highLow, lastNDays, maxDrawdown, periodReturn, safeDiv, isNum } from "./finance/math";
+import { computeMarketFacts } from "./finance/market";
+import { clean } from "./market/prices";
+import { consistentStructure } from "./writer/claims";
+import { runSignal, runs } from "./runtime";
 import { buildFinancials, type Financials } from "./finance/statements";
 import { llmAvailable } from "./llm";
 import { triageNews, suggestPeers } from "./agents/news-triage";
 import { curatedPeers } from "./peers";
 import * as edgar from "./sec/edgar";
-import { hasUsdFinancials, reportingCurrencies } from "./sec/xbrl";
+import { referenceOnly } from "./finance/raw-statements";
+import { hasUsdFinancials, daysBetween } from "./sec/xbrl";
 import * as prices from "./market/prices";
 import * as news from "./news/news";
-import type { AgentId, CompanyProfile, NewsItem, PeerRow, PipelineEvent, PricePoint, ResearchReport, Fact, CheckReport, ResearchNote } from "./types";
+import type {
+  AgentId,
+  CompanyProfile,
+  NewsItem,
+  PeerRow,
+  PipelineEvent,
+  ResearchReport,
+  Fact,
+  ResearchNote,
+} from "./types";
 import type { MarketFacts, WriterContext } from "./writer/context";
 import { templateNote } from "./writer/template";
 import { computeValuation, type ValuationInputs } from "./finance/valuation";
@@ -40,8 +53,6 @@ export interface PipelineOptions {
   maxPeers?: number;
   /** Use these peer tickers instead of the curated list or the model's suggestions. */
   peerTickers?: string[];
-  /** Extra pause after each agent, used only by the demo so the steps are visible. */
-  paceMs?: number;
 }
 
 type Emit = (e: PipelineEvent) => void;
@@ -51,7 +62,9 @@ export class PipelineError extends Error {}
 export async function runResearch(query: string, emit: Emit, opts: PipelineOptions = {}): Promise<ResearchReport> {
   const src = opts.sources ?? liveSources;
   const useLlm = opts.useLlm ?? llmAvailable();
-  const started = Date.now();
+  const started = Date.now(),
+    signal = runSignal();
+  const origin = opts.sources && opts.sources !== liveSources ? "demo" : "live";
   const store = new FactStore();
   const warnings: string[] = [];
 
@@ -59,12 +72,19 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
     const t0 = Date.now();
     emit({ type: "agent", agent, status: "running" });
     try {
+      signal?.throwIfAborted();
       const r = await fn();
-      if (opts.paceMs) await new Promise((res) => setTimeout(res, opts.paceMs));
+      signal?.throwIfAborted();
       emit({ type: "agent", agent, status: "done", message: doneMsg?.(r), ms: Date.now() - t0 });
       return r;
     } catch (e) {
-      emit({ type: "agent", agent, status: "error", message: (e as Error).message, ms: Date.now() - t0 });
+      emit({
+        type: "agent",
+        agent,
+        status: "error",
+        message: e instanceof PipelineError ? e.message : "Stage unavailable",
+        ms: Date.now() - t0,
+      });
       throw e;
     }
   };
@@ -75,13 +95,19 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
     "resolver",
     async () => {
       const entries = await src.loadTickers();
-      const entry = edgar.matchTicker(entries, query);
+      const entry =
+        origin === "live"
+          ? entries.find((e) => e.ticker === query.trim().toUpperCase().replace(".", "-"))
+          : edgar.matchTicker(entries, query);
       if (!entry) throw new PipelineError(`No SEC-registered company matches "${query}".`);
       log("resolver", `Matched ${entry.ticker} to ${entry.name} (CIK ${entry.cik}).`);
       const subs = await src.loadSubmissions(entry.cik);
+      if (Number(subs.cik) !== Number(entry.cik))
+        throw new PipelineError("Issuer identity did not match the submission file.");
       return { profile: edgar.parseSubmissions(entry, subs), entries };
     },
-    (r) => `${r.profile.name} · CIK ${r.profile.cik}${r.profile.sicDescription ? ` · ${r.profile.sicDescription}` : ""}`,
+    (r) =>
+      `${r.profile.name} · CIK ${r.profile.cik}${r.profile.sicDescription ? ` · ${r.profile.sicDescription}` : ""}`,
   );
 
   const filings = pickFilings(profile);
@@ -92,14 +118,20 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
       "filings",
       async () => {
         const facts = await src.loadCompanyFacts(profile.cik);
+        if (Number(facts.cik) !== Number(profile.cik))
+          throw new PipelineError("Issuer identity did not match the statement file.");
         if (!hasUsdFinancials(facts)) {
-          throw new PipelineError(
-            `${profile.name} reports in ${reportingCurrencies(facts).join(", ") || "an unsupported format"}; this version supports USD reporters only.`,
-          );
+          const raw = referenceOnly(facts, profile.ticker, profile.cik, store);
+          if (!store.all().length) throw new PipelineError("This issuer has no supported statement tags.");
+          return raw;
         }
         const fin = buildFinancials(facts, profile.ticker, profile.cik, store);
-        if (!fin.annual.length) throw new PipelineError("No annual financial statements were found in the XBRL data.");
-        log("filings", `Read ${fin.annual.length} fiscal years from XBRL, FY${fin.annual[0].fy} to FY${fin.annual[fin.annual.length - 1].fy}.`);
+        if (!fin.annual.length)
+          throw new PipelineError("No annual financial statements were found in the XBRL data.");
+        log(
+          "filings",
+          `Read ${fin.annual.length} fiscal years from XBRL, FY${fin.annual[0].fy} to FY${fin.annual[fin.annual.length - 1].fy}.`,
+        );
         for (const f of filings.slice(0, 3)) log("filings", `${f.form} filed ${f.filed}`);
         return fin;
       },
@@ -108,20 +140,20 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
     step(
       "market",
       async () => {
-        const p = await src.loadPrices(profile.ticker);
+        const p = await src.loadPrices(profile.ticker).catch(() => undefined);
         if (!p) {
-          warnings.push("No price data was available, so valuation multiples and the DCF panel are missing. Add a free TIINGO_API_KEY (see the README) for dependable prices.");
+          warnings.push("No price data was available. Market multiples and valuation are unavailable.");
           return undefined;
         }
         log("market", `${p.points.length} daily closes from ${p.provider}.`);
-        return p;
+        return { ...p, points: clean(p.points) };
       },
       (p) => (p ? `${p.points.length} daily prices from ${p.provider}` : "no price data"),
     ),
     step(
       "news",
       async () => {
-        const n = await src.loadNews(profile.ticker, profile.name);
+        const n = await src.loadNews(profile.ticker, profile.name).catch(() => undefined);
         if (!n) warnings.push("No news source responded.");
         return n;
       },
@@ -135,43 +167,87 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
   const market = await step(
     "financials",
     async () => {
+      if (fin.referenceOnly) {
+        warnings.push(...fin.warnings);
+        return {} as MarketFacts;
+      }
       const m = computeMarketFacts(store, profile, fin, priceData);
       valuation = computeValuation(store, profile.ticker, fin, m);
+      warnings.push(...fin.warnings);
       quality = computeQuality(store, profile.ticker, fin.annual);
       const g = valuation.facts.impliedGrowth;
-      if (g) log("financials", `Reverse DCF: the price implies ${((g.value as number) * 100).toFixed(1)}% a year free cash flow growth.`);
-      if (quality.result?.scoreFactId) log("financials", `Piotroski F-score ${quality.result.passed} of ${quality.result.available}.`);
+      if (g)
+        log(
+          "financials",
+          `Reverse DCF: the price implies ${((g.value as number) * 100).toFixed(1)}% annual growth in the firm cash flow proxy.`,
+        );
+      if (quality.result?.scoreFactId)
+        log("financials", `Adapted quality checks ${quality.result.passed} of ${quality.result.available}.`);
       return m;
     },
-    (m) => `${Object.values(m).filter(Boolean).length} market metrics, ${Object.values(fin.ratios).filter(Boolean).length} ratios, valuation and quality screens`,
+    (m) =>
+      `${Object.values(m).filter(Boolean).length} market metrics, ${Object.values(fin.ratios).filter(Boolean).length} ratios, valuation and quality screens`,
   );
 
   // 4. News agent triage and peers agent.
   let newsItems: NewsItem[] = (rawNews?.items ?? []).map((n, i) => ({ ...n, id: `N${i + 1}` }));
   const [triaged, peers] = await Promise.all([
     (async () => {
-      if (!useLlm || !newsItems.length) return newsItems;
+      if (fin.referenceOnly || !useLlm || !newsItems.length) return newsItems;
       try {
         log("news", "Classifying headlines for relevance, sentiment and materiality.");
         return await triageNews(profile.name, profile.ticker, newsItems);
-      } catch (e) {
-        warnings.push(`News triage failed: ${(e as Error).message}`);
+      } catch {
+        warnings.push("Headlines could not be classified.");
         return newsItems;
       }
     })(),
     step(
       "peers",
-      async () => buildPeers(profile, entries, store, src, useLlm, opts.maxPeers ?? 5, (m) => log("peers", m), warnings, opts.peerTickers),
+      async () =>
+        fin.referenceOnly
+          ? []
+          : buildPeers(
+              profile,
+              entries,
+              store,
+              src,
+              useLlm,
+              opts.maxPeers ?? 5,
+              (m) => log("peers", m),
+              warnings,
+              opts.peerTickers,
+            ),
       (rows) => (rows.length ? `${rows.length} peers: ${rows.map((r) => r.ticker).join(", ")}` : "no peers found"),
     ),
   ]);
   newsItems = triaged.slice(0, 12);
   addPeerMedians(store, profile.ticker, peers, fin, market);
   const lastRow = fin.annual[fin.annual.length - 1];
+  if (!fin.referenceOnly) {
+    const missing = Object.entries({
+      revenue: lastRow?.revenue,
+      "net income": lastRow?.netIncome,
+      "operating cash flow": lastRow?.operatingCashFlow,
+      "capital expenditure": lastRow?.capex,
+      debt: lastRow?.longTermDebt,
+      cash: lastRow?.cash,
+    })
+      .filter(([, v]) => v === undefined)
+      .map(([label]) => label);
+    if (missing.length)
+      warnings.push(
+        "Latest annual data unavailable for " + missing.join(", ") + ". Dependent calculations are omitted.",
+      );
+  }
   const subject: PeerRow = {
     ticker: profile.ticker,
     name: profile.name,
     isSubject: true,
+    cik: profile.cik,
+    periodEnd: lastRow?.periodEnd,
+    ...comparisonDates(fin, market),
+    reason: "Subject",
     fy: lastRow?.fy,
     revenue: lastRow?.revenue,
     revenueGrowth: fin.ratios.revenueGrowth?.value as number | undefined,
@@ -197,76 +273,107 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
     ) as Record<string, string>,
   };
 
-  // 5. Writer agent, then 6. fact-checker, with one revision round if needed.
-  const ctx: WriterContext = { profile, facts: store.all(), fin, market, peers, news: newsItems, filings, valuation: valuation.facts, quality: quality.facts };
+  // Only ledger-rendered observations can be published, including on model failure.
+  const ctx: WriterContext = {
+    profile,
+    facts: store.all(),
+    fin,
+    market,
+    peers,
+    news: newsItems,
+    filings,
+    valuation: valuation.facts,
+    quality: quality.facts,
+  };
   const checkCtx = { facts: store.all(), news: newsItems, filings };
-  let note: ResearchNote;
-  let check: CheckReport;
-
-  note = await step(
+  const fallback = templateNote(ctx);
+  const valid = (n: ResearchNote) =>
+    consistentStructure(n, checkCtx.facts, profile.ticker) && checkNote(n, checkCtx).status === "consistent";
+  let note = await step(
     "writer",
     async () => {
-      if (!useLlm) {
-        log("writer", "No ANTHROPIC_API_KEY set: using the template writer.");
-        return templateNote(ctx);
-      }
-      try {
-        log("writer", "Drafting the note from the fact table.");
-        return (await llmNote(ctx)).note;
-      } catch (e) {
-        warnings.push(`AI writer failed (${(e as Error).message}); used the template writer instead.`);
-        return templateNote(ctx);
-      }
-    },
-    (n) => `${n.sections.length} sections (${n.writer === "llm" ? n.model : "template writer"})`,
-  );
-
-  check = await step(
-    "checker",
-    async () => {
-      let report = checkNote(note, checkCtx);
-      log("checker", `Draft 1: ${report.numbersVerified}/${report.numbersFound} figures verified, ${report.citationsValid}/${report.citationsFound} citations valid.`);
-      const errors = report.issues.filter((i) => i.severity === "error");
-      if (errors.length && note.writer === "llm") {
-        log("checker", `Sending ${report.issues.length} issue(s) back to the writer for a revision.`);
+      if (!useLlm || !fallback.summary) return fallback;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        signal?.throwIfAborted();
         try {
-          const revised = (await llmNote(ctx, { previous: note, issues: report.issues })).note;
-          const report2 = checkNote(revised, checkCtx);
-          log("checker", `Draft 2: ${report2.numbersVerified}/${report2.numbersFound} figures verified, ${report2.citationsValid}/${report2.citationsFound} citations valid.`);
-          if (report2.score >= report.score) {
-            note = revised;
-            report = report2;
-          }
-        } catch (e) {
-          warnings.push(`Revision failed: ${(e as Error).message}`);
+          const proposed = await llmNote(ctx, attempt === 1);
+          if (valid(proposed)) return proposed;
+        } catch {
+          log("writer", "Model plan unavailable or invalid. No model claims published.");
         }
       }
-      return report;
+      warnings.push(
+        "Model selection withheld after two unsuccessful attempts. Showing ledger data only. Retry to request a new ordering.",
+      );
+      return fallback;
     },
-    (r) => `Verification score ${r.score}/100 · ${r.issues.length} issue(s)`,
+    (n) => (n.writer === "llm" ? "Model ordered, figures rendered from ledger" : "Data summary"),
   );
-
+  const withheld = !valid(note);
+  if (withheld) {
+    if (!fin.referenceOnly)
+      warnings.push(
+        "Narrative withheld. The summary or a section did not reconcile with the ledger. Review exceptions and retry.",
+      );
+    note = { headline: "Summary unavailable", sections: [], summary: "", writer: "template" };
+  }
+  const check = await step(
+    "checker",
+    async () => checkNote(note, checkCtx),
+    (r) => `${r.numbersVerified} claims matched · ${r.unassessed} unassessed`,
+  );
+  if (origin === "demo") {
+    for (const f of store.all()) {
+      delete f.source.url;
+      if (f.source.kind !== "computed") f.source.provider = "Fictional sample";
+    }
+    for (const f of [...profile.filings, ...filings, ...newsItems]) f.url = "";
+  }
   const report: ResearchReport = {
+    schemaVersion: 2,
+    generatorVersion: "footnote/2.0",
+    origin,
+    referenceOnly: fin.referenceOnly,
+    runId: runs.getStore()?.id ?? crypto.randomUUID(),
+    withheld,
     generatedAt: new Date().toISOString(),
     profile,
     facts: store.all(),
     annual: fin.annual,
     quarters: fin.quarterRows,
-    prices: priceData ? lastNDays(priceData.points, 730) : [],
+    prices:
+      !fin.referenceOnly && priceData?.currency === "USD" && priceData.basis === "raw"
+        ? priceData.points.slice(-800)
+        : [],
     news: newsItems,
-    peers: [subject, ...peers],
+    peers: fin.referenceOnly ? [] : [subject, ...peers],
     filings,
     note,
     check,
-    warnings,
+    warnings: [...new Set(warnings)],
     durationMs: Date.now() - started,
     valuation: valuation.inputs,
     quality: quality.result,
   };
+  signal?.throwIfAborted();
   emit({ type: "result", report });
   return report;
 }
 
+const multipleBasis = (fin: Financials) =>
+  [fin.ttm.netIncome ? "TTM" : "FY", fin.ttm.revenue ? "TTM" : "FY"].join("/");
+function comparisonDates(fin: Financials, market: MarketFacts) {
+  const fy = fin.annual.at(-1)?.periodEnd;
+  return {
+    basis: multipleBasis(fin),
+    quoteDate: market.lastClose?.source.end,
+    earningsEnd: fin.ttm.netIncome?.source.end ?? fy,
+    salesEnd: fin.ttm.revenue?.source.end ?? fy,
+  };
+}
+function near(a: string | undefined, b: string | undefined, limit: number) {
+  return !!a && !!b && Math.abs(daysBetween(a, b)) <= limit;
+}
 const median = (xs: number[]) => {
   const v = [...xs].sort((a, b) => a - b);
   const m = Math.floor(v.length / 2);
@@ -274,25 +381,54 @@ const median = (xs: number[]) => {
 };
 
 /** Peer medians as computed facts, so the writer can say "a premium to peers" with a citation. */
-export function addPeerMedians(store: FactStore, ticker: string, peers: PeerRow[], fin: Financials, market: MarketFacts) {
+export function addPeerMedians(
+  store: FactStore,
+  ticker: string,
+  peers: PeerRow[],
+  fin: Financials,
+  market: MarketFacts,
+) {
   const metrics: { key: keyof PeerRow & string; label: string; unit: "percent" | "x"; subject?: Fact }[] = [
     { key: "pe", label: "Peer median P/E", unit: "x", subject: market.pe },
     { key: "ps", label: "Peer median P/S", unit: "x", subject: market.ps },
-    { key: "operatingMargin", label: "Peer median operating margin", unit: "percent", subject: fin.ratios.operatingMargin },
+    {
+      key: "operatingMargin",
+      label: "Peer median operating margin",
+      unit: "percent",
+      subject: fin.ratios.operatingMargin,
+    },
     { key: "grossMargin", label: "Peer median gross margin", unit: "percent", subject: fin.ratios.grossMargin },
-    { key: "revenueGrowth", label: "Peer median revenue growth", unit: "percent", subject: fin.ratios.revenueGrowth },
+    {
+      key: "revenueGrowth",
+      label: "Peer median revenue growth",
+      unit: "percent",
+      subject: fin.ratios.revenueGrowth,
+    },
   ];
+  const target = comparisonDates(fin, market);
   for (const m of metrics) {
-    const rows = peers.filter((p) => typeof p[m.key] === "number" && p.factIds[m.key]);
+    const seen = new Set<string>();
+    const rows = peers.filter((p) => {
+      const id = p.cik ? String(Number(p.cik)) : p.ticker;
+      if (seen.has(id) || p.ticker === ticker || !p.factIds[m.key] || typeof p[m.key] !== "number") return false;
+      if (m.unit === "x") {
+        const end = m.key === "pe" ? "earningsEnd" : "salesEnd";
+        if (p.basis !== target.basis || !near(p.quoteDate, target.quoteDate, 7) || !near(p[end], target[end], 90))
+          return false;
+      } else if (p.fy !== fin.annual.at(-1)?.fy || !near(p.periodEnd, fin.annual.at(-1)?.periodEnd, 90))
+        return false;
+      seen.add(id);
+      return true;
+    });
     if (rows.length < 2) continue;
     const med = store.addComputed(
       `${ticker}.peerMedian.${m.key}`,
-      m.label,
+      m.label + " (n=" + rows.length + ")",
       median(rows.map((p) => p[m.key] as number)),
       m.unit,
       `median across ${rows.map((p) => p.ticker).join(", ")}`,
       rows.map((p) => p.factIds[m.key]),
-      "latest fiscal year",
+      m.unit === "x" ? multipleBasis(fin) + " (earnings/sales)" : "FY" + fin.annual.at(-1)?.fy,
     );
     if (m.unit === "x" && med && m.subject) {
       store.addComputed(
@@ -318,54 +454,6 @@ function pickFilings(profile: CompanyProfile) {
   return picked.sort((a, b) => b.filed.localeCompare(a.filed)).map((f, i) => ({ ...f, id: `S${i + 1}` }));
 }
 
-export function computeMarketFacts(
-  store: FactStore,
-  profile: CompanyProfile,
-  fin: Financials,
-  priceData: { provider: string; url: string; points: PricePoint[] } | undefined,
-  keyPrefix = "",
-): MarketFacts {
-  const t = `${keyPrefix}${profile.ticker}`;
-  const m: MarketFacts = {};
-  if (!priceData?.points.length) return m;
-  const pts = priceData.points;
-  const last = pts[pts.length - 1];
-  const year = lastNDays(pts, 365);
-  const src = {
-    kind: "market-data" as const,
-    provider: priceData.provider,
-    title: `Daily closing prices to ${last.date}`,
-    url: priceData.url,
-  };
-  m.lastClose = store.add(`${t}.price.last`, "Last closing price", last.close, "USD/share", src, `close on ${last.date}`);
-  const hl = highLow(year);
-  if (hl) {
-    m.high52 = store.add(`${t}.price.high52`, "52-week high (close)", hl.high, "USD/share", src, `to ${last.date}`);
-    m.low52 = store.add(`${t}.price.low52`, "52-week low (close)", hl.low, "USD/share", src, `to ${last.date}`);
-  }
-  m.return1y = store.addComputed(`${t}.price.return1y`, "One-year price return", periodReturn(year), "percent", "last close / close one year earlier - 1", [m.lastClose], `to ${last.date}`);
-  m.volatility = store.addComputed(`${t}.price.vol1y`, "Annualised volatility (1 year)", annualisedVolatility(year), "percent", "stdev of daily log returns x sqrt(252)", [m.lastClose], `to ${last.date}`);
-  m.maxDrawdown = store.addComputed(`${t}.price.mdd1y`, "Maximum drawdown (1 year)", maxDrawdown(year), "percent", "largest peak-to-trough fall in closing prices", [m.lastClose], `to ${last.date}`);
-
-  const shares = fin.sharesOutstanding;
-  if (shares && typeof shares.value === "number") {
-    m.marketCap = store.addComputed(`${t}.marketCap`, "Market capitalisation", last.close * shares.value, "USD", "last close x shares outstanding", [m.lastClose, shares], `on ${last.date}`);
-  }
-  const cur = fin.annual[fin.annual.length - 1];
-  const earnings: Fact | undefined = fin.ttm.netIncome ?? (cur?.factIds.netIncome ? store.get(cur.factIds.netIncome) : undefined);
-  const sales: Fact | undefined = fin.ttm.revenue ?? (cur?.factIds.revenue ? store.get(cur.factIds.revenue) : undefined);
-  const mc = m.marketCap?.value as number | undefined;
-  const e = earnings?.value as number | undefined;
-  if (isNum(mc) && isNum(e) && e > 0) {
-    m.pe = store.addComputed(`${t}.pe`, `Price to earnings (${earnings!.period?.startsWith("TTM") ? "trailing twelve months" : earnings!.period})`, mc / e, "x", "market cap / net income", [m.marketCap, earnings], `on ${last.date}`);
-  }
-  m.ps = store.addComputed(`${t}.ps`, `Price to sales (${sales?.period?.startsWith("TTM") ? "trailing twelve months" : sales?.period ?? ""})`, safeDiv(mc, sales?.value as number), "x", "market cap / revenue", [m.marketCap, sales], `on ${last.date}`);
-  const fcfId = cur?.factIds.freeCashFlow;
-  const fcf = fcfId ? (store.get(fcfId)?.value as number) : undefined;
-  m.fcfYield = store.addComputed(`${t}.fcfYield`, `Free cash flow yield (FY${cur?.fy})`, safeDiv(fcf, mc), "percent", "free cash flow / market cap", [fcfId, m.marketCap], `on ${last.date}`);
-  return m;
-}
-
 async function buildPeers(
   profile: CompanyProfile,
   entries: edgar.TickerEntry[],
@@ -384,28 +472,49 @@ async function buildPeers(
     try {
       candidates = await suggestPeers(profile.name, profile.ticker, profile.sicDescription);
       log(`Model suggested ${candidates.join(", ")}; checking each against SEC records.`);
-    } catch (e) {
-      warnings.push(`Peer suggestion failed: ${(e as Error).message}`);
+    } catch {
+      warnings.push("Peer suggestions unavailable.");
     }
   }
   if (!candidates?.length) return [];
 
-  const verified = candidates
-    .map((t) => entries.find((e) => e.ticker === t || e.ticker === t.replace(".", "-")))
-    .filter((e): e is edgar.TickerEntry => Boolean(e))
-    .slice(0, max);
-  const rejected = candidates.filter((t) => !verified.some((v) => v.ticker === t || v.ticker === t.replace(".", "-")));
-  if (rejected.length) log(`Not found as SEC filers, skipped: ${rejected.join(", ")}.`);
-
+  const verified: edgar.TickerEntry[] = [];
+  const seen = new Set([Number(profile.cik)]);
+  for (const t of candidates) {
+    const entry = entries.find((e) => e.ticker === t.toUpperCase().replace(".", "-"));
+    if (!entry) {
+      warnings.push("Unmatched peer " + t);
+      continue;
+    }
+    if (seen.has(Number(entry.cik))) {
+      log("Excluded duplicate issuer " + t);
+      continue;
+    }
+    seen.add(Number(entry.cik));
+    if (verified.length >= max) {
+      log("Peer limit reached. Skipped " + t);
+      continue;
+    }
+    verified.push(entry);
+  }
   const rows = await Promise.all(
     verified.map(async (e): Promise<PeerRow | undefined> => {
       try {
-        const [facts, px] = await Promise.all([src.loadCompanyFacts(e.cik), src.loadPrices(e.ticker).catch(() => undefined)]);
-        if (!hasUsdFinancials(facts)) return undefined;
-        const peerProfile = { ...profile, ticker: e.ticker, cik: e.cik, name: e.name };
-        const fin = buildFinancials(facts, e.ticker, e.cik, store, { years: 3, keyPrefix: "peer:", quarterly: true });
+        const [facts, subs, px] = await Promise.all([
+          src.loadCompanyFacts(e.cik),
+          src.loadSubmissions(e.cik),
+          src.loadPrices(e.ticker).catch(() => undefined),
+        ]);
+        if (Number(subs.cik) !== Number(e.cik) || Number(facts.cik) !== Number(e.cik) || !hasUsdFinancials(facts))
+          throw Error("Unsupported peer data");
+        const peerProfile = edgar.parseSubmissions(e, subs);
+        const fin = buildFinancials(facts, e.ticker, e.cik, store, {
+          years: 3,
+          keyPrefix: "peer:",
+          quarterly: true,
+        });
         const cur = fin.annual[fin.annual.length - 1];
-        if (!cur) return undefined;
+        if (!cur) throw Error("Missing peer statements");
         const mkt = computeMarketFacts(store, peerProfile, fin, px, "peer:");
         const r = fin.ratios;
         const ids: Record<string, string> = {};
@@ -416,6 +525,17 @@ async function buildPeers(
         return {
           ticker: e.ticker,
           name: e.name,
+          cik: e.cik,
+          periodEnd: cur.periodEnd,
+          ...comparisonDates(fin, mkt),
+          reason:
+            (override
+              ? "Requested"
+              : curatedPeers(profile.ticker, 1)
+                ? "Curated industry group"
+                : "Model suggestion") +
+            " · " +
+            (peerProfile.sicDescription ?? "industry unconfirmed"),
           fy: cur.fy,
           revenue: put("revenue", cur.factIds.revenue ? store.get(cur.factIds.revenue) : undefined),
           revenueGrowth: put("revenueGrowth", r.revenueGrowth),
@@ -428,8 +548,8 @@ async function buildPeers(
           ps: put("ps", mkt.ps),
           factIds: ids,
         };
-      } catch (err) {
-        log(`Could not load ${e.ticker}: ${(err as Error).message}`);
+      } catch {
+        warnings.push("Could not compare " + e.ticker + ". Check financial coverage.");
         return undefined;
       }
     }),

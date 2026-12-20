@@ -11,13 +11,13 @@ export interface AgentState {
 
 export const AGENT_ORDER: { id: AgentId; name: string; role: string }[] = [
   { id: "resolver", name: "Resolver", role: "Finds the company in the SEC register" },
-  { id: "filings", name: "Filings agent", role: "Reads XBRL statements from 10-K and 10-Q" },
-  { id: "market", name: "Market agent", role: "Loads daily prices" },
-  { id: "news", name: "News agent", role: "Collects and triages headlines" },
-  { id: "financials", name: "Financials agent", role: "Computes ratios and multiples in code" },
-  { id: "peers", name: "Peers agent", role: "Builds the comparable set" },
-  { id: "writer", name: "Writer agent", role: "Drafts the cited note" },
-  { id: "checker", name: "Fact-checker", role: "Verifies every figure and citation" },
+  { id: "filings", name: "Filings", role: "Reads XBRL statements from 10-K and 10-Q" },
+  { id: "market", name: "Market", role: "Loads daily prices" },
+  { id: "news", name: "News", role: "Collects and triages headlines" },
+  { id: "financials", name: "Financials", role: "Computes ratios and multiples in code" },
+  { id: "peers", name: "Peers", role: "Builds the comparable set" },
+  { id: "writer", name: "Writer", role: "Builds observations from the ledger" },
+  { id: "checker", name: "Fact-checker", role: "Compares rendered claims with ledger entries" },
 ];
 
 function Dot({ s }: { s: AgentState["status"] }) {
@@ -28,11 +28,24 @@ function Dot({ s }: { s: AgentState["status"] }) {
         <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-accent-500" />
       </span>
     );
-  const color = s === "done" ? "bg-emerald-500" : s === "error" ? "bg-red-500" : s === "skipped" ? "bg-amber-400" : "bg-ink-300";
+  const color =
+    s === "done"
+      ? "bg-emerald-500"
+      : s === "error"
+        ? "bg-red-500"
+        : s === "skipped"
+          ? "bg-amber-400"
+          : "bg-ink-300";
   return <span className={`inline-flex h-2.5 w-2.5 rounded-full ${color}`} />;
 }
 
-export function AgentPanel({ agents, compact = false }: { agents: Record<AgentId, AgentState>; compact?: boolean }) {
+export function AgentPanel({
+  agents,
+  compact = false,
+}: {
+  agents: Record<AgentId, AgentState>;
+  compact?: boolean;
+}) {
   return (
     <ol className="space-y-1">
       {AGENT_ORDER.map((a) => {
@@ -44,9 +57,13 @@ export function AgentPanel({ agents, compact = false }: { agents: Record<AgentId
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline justify-between gap-2">
                   <p className="text-sm font-semibold">{a.name}</p>
-                  {st.ms !== undefined && <span className="num font-mono text-[11px] text-ink-500">{(st.ms / 1000).toFixed(1)}s</span>}
+                  {st.ms !== undefined && (
+                    <span className="num font-mono text-[11px] text-ink-500">{(st.ms / 1000).toFixed(1)}s</span>
+                  )}
                 </div>
-                <p className={`truncate text-xs ${st.status === "error" ? "text-red-600" : "text-ink-500"}`}>{st.message ?? a.role}</p>
+                <p className={`text-xs ${st.status === "error" ? "text-red-600" : "text-ink-500"}`}>
+                  {st.message ?? a.role}
+                </p>
               </div>
             </div>
             {!compact && st.logs.length > 0 && (

@@ -9,7 +9,9 @@
 
 body {
   @apply bg-[#f7f8fa] text-ink-900 antialiased;
-  font-feature-settings: "tnum" 1, "cv11" 1;
+  font-feature-settings:
+    "tnum" 1,
+    "cv11" 1;
 }
 
 .card {
@@ -29,7 +31,138 @@ body {
 }
 
 @media print {
-  .no-print { display: none !important; }
-  body { background: white; }
-  .card { box-shadow: none; break-inside: avoid; }
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: white;
+  }
+  .card {
+    box-shadow: none;
+    break-inside: avoid;
+  }
+}
+@layer components {
+  .btn {
+    @apply inline-flex min-h-10 items-center justify-center rounded-lg border border-ink-300 bg-white px-4 py-2 text-sm font-medium text-ink-900 hover:bg-ink-100;
+  }
+  .btn.primary {
+    @apply border-ink-900 bg-ink-900 text-white hover:bg-ink-800;
+  }
+  .btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+}
+html {
+  scroll-padding-top: 132px;
+}
+body {
+  overflow-wrap: anywhere;
+}
+button,
+summary {
+  cursor: pointer;
+  min-height: 26px;
+  min-width: 26px;
+}
+a,
+button,
+input,
+select,
+summary {
+  touch-action: manipulation;
+}
+:focus-visible {
+  outline: 3px solid #2563eb;
+  outline-offset: 2px;
+}
+.cite {
+  min-height: 26px;
+  min-width: 32px;
+  font-size: 12px;
+  align-items: center;
+  justify-content: center;
+  color: #1e40af;
+}
+.card,
+.grid > *,
+.flex > *,
+main,
+article,
+section {
+  min-width: 0;
+}
+table {
+  overflow-wrap: normal;
+}
+.report table {
+  white-space: nowrap;
+}
+.report table button {
+  min-height: 32px;
+}
+.report .label {
+  color: #475569;
+}
+.report .card {
+  max-width: 100%;
+}
+dialog::backdrop {
+  background: #0f172a55;
+}
+body:has(dialog[open]) {
+  overflow: hidden;
+}
+@media (max-width: 640px) {
+  header nav {
+    font-size: 12px !important;
+  }
+  .report .card {
+    padding: 14px;
+  }
+  .report .label {
+    font-size: 10px;
+  }
+}
+@media print {
+  .card {
+    break-inside: auto;
+  }
+  .report .overflow-x-auto {
+    overflow: visible;
+  }
+  .report table {
+    white-space: normal;
+    font-size: 8pt;
+    table-layout: fixed;
+  }
+  .report table th,
+  .report table td {
+    padding: 2pt;
+    overflow-wrap: anywhere;
+  }
+  .report button {
+    min-width: 0;
+  }
+  tr,
+  h2,
+  h3 {
+    break-inside: avoid;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+/* A two-column breakpoint can shrink a chart while ResizeObserver is pending. */
+.report .recharts-responsive-container,
+.report .recharts-wrapper,
+.report .recharts-surface {
+  max-width: 100%;
+}
+.report .recharts-wrapper svg {
+  display: block;
 }

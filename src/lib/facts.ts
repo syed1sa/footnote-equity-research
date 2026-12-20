@@ -12,7 +12,19 @@ export class FactStore {
 
   add(key: string, label: string, value: number | string, unit: Unit, source: Source, period?: string): Fact {
     const existing = this.byKey.get(key);
-    if (existing) return this.facts.get(existing)!;
+    if (existing) {
+      const before = this.facts.get(existing)!;
+      if (
+        before.value !== value ||
+        before.unit !== unit ||
+        before.period !== period ||
+        before.label !== label ||
+        JSON.stringify(before.source) !== JSON.stringify(source)
+      ) {
+        throw new Error(`Conflicting observations for ${key}`);
+      }
+      return before;
+    }
     if (typeof value === "number" && !Number.isFinite(value)) {
       throw new Error(`Refusing to store non-finite value for ${key}`);
     }
@@ -32,17 +44,32 @@ export class FactStore {
     formula: string,
     inputs: (Fact | string | undefined)[],
     period?: string,
+    dates?: Pick<Source, "start" | "end">,
   ): Fact | undefined {
     if (value === undefined || !Number.isFinite(value)) return undefined;
+    if (!inputs.length || inputs.some((v) => v === undefined)) return undefined;
     const inputIds = inputs
       .filter((x): x is Fact | string => x !== undefined)
       .map((x) => (typeof x === "string" ? x : x.id));
+    const refs = inputIds.map((id) => this.get(id));
+    if (refs.some((f) => !f)) return undefined;
+    if (!dates) {
+      const starts = refs
+        .map((f) => f?.source.start ?? f?.source.end)
+        .filter((v): v is string => !!v)
+        .sort();
+      const ends = refs
+        .map((f) => f?.source.end)
+        .filter((v): v is string => !!v)
+        .sort();
+      if (ends.length === refs.length) dates = { start: starts[0], end: ends.at(-1) };
+    }
     return this.add(
       key,
       label,
       value,
       unit,
-      { kind: "computed", provider: "Computed in code", title: label, formula, inputs: inputIds },
+      { kind: "computed", provider: "Computed in code", title: label, formula, inputs: inputIds, ...dates },
       period,
     );
   }
@@ -72,7 +99,7 @@ export function formatValue(v: number, unit: Unit): string {
     case "USD":
       return formatMoney(v);
     case "USD/share":
-      return `$${v.toFixed(2)}`;
+      return (v < 0 ? "-$" : "$") + Math.abs(v).toFixed(2);
     case "percent":
       return `${(v * 100).toFixed(1)}%`;
     case "x":

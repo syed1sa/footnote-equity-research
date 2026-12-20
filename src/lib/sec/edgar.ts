@@ -5,8 +5,10 @@ import type { CompanyProfile, FilingRef } from "../types";
 // User-Agent with a contact address. Set SEC_USER_AGENT, e.g.
 // "Equity Analyst Demo you@example.com".
 export function secHeaders(): Record<string, string> {
+  const identity = process.env.SEC_USER_AGENT;
+  if (!identity?.match(/\S+@\S+\.\S+/)) throw Error("SEC contact identity missing");
   return {
-    "User-Agent": process.env.SEC_USER_AGENT || "EquityAnalyst/0.1 (set SEC_USER_AGENT env var)",
+    "User-Agent": identity,
     Accept: "application/json, text/html;q=0.9",
   };
 }
@@ -49,12 +51,18 @@ export function parseTickerFile(file: TickerExchangeFile): TickerEntry[] {
   }));
 }
 
+let cachedFile: TickerExchangeFile | undefined;
+let cachedEntries: TickerEntry[] = [];
 export async function loadTickers(): Promise<TickerEntry[]> {
   const file = await fetchCached<TickerExchangeFile>("https://www.sec.gov/files/company_tickers_exchange.json", {
     headers: secHeaders(),
     revalidate: 0,
   });
-  return parseTickerFile(file);
+  if (file !== cachedFile) {
+    cachedEntries = parseTickerFile(file);
+    cachedFile = file;
+  }
+  return cachedEntries;
 }
 
 /** Finds a company by exact ticker first, then by name. */
@@ -64,8 +72,8 @@ export function matchTicker(entries: TickerEntry[], query: string): TickerEntry 
   const exact = entries.find((e) => e.ticker === q || e.ticker === q.replace(".", "-"));
   if (exact) return exact;
   const byName = entries.filter((e) => e.name.toUpperCase().startsWith(q));
-  if (byName.length) return byName[0];
-  return entries.find((e) => e.name.toUpperCase().includes(q));
+  const matches = byName.length ? byName : entries.filter((e) => e.name.toUpperCase().includes(q));
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export function searchTickers(entries: TickerEntry[], query: string, limit = 8): TickerEntry[] {
@@ -85,8 +93,8 @@ export function searchTickers(entries: TickerEntry[], query: string, limit = 8):
   const seen = new Set<string>();
   const out: TickerEntry[] = [];
   for (const { e } of scored) {
-    if (seen.has(e.cik)) continue;
-    seen.add(e.cik);
+    if (seen.has(e.ticker)) continue;
+    seen.add(e.ticker);
     out.push(e);
     if (out.length >= limit) break;
   }
@@ -137,6 +145,7 @@ export function parseSubmissions(entry: TickerEntry, s: SubmissionsFile): Compan
     ticker: entry.ticker,
     cik: entry.cik,
     name: s.name || entry.name,
+    tickers: s.tickers,
     exchange: entry.exchange || s.exchanges?.[0],
     sic: s.sic,
     sicDescription: s.sicDescription,
@@ -156,7 +165,10 @@ export async function loadSubmissions(cik: string): Promise<SubmissionsFile> {
 export interface CompanyFactsFile {
   cik: number;
   entityName: string;
-  facts: Record<string, Record<string, { label?: string; description?: string; units: Record<string, XbrlPoint[]> }>>;
+  facts: Record<
+    string,
+    Record<string, { label?: string; description?: string; units: Record<string, XbrlPoint[]> }>
+  >;
 }
 
 export interface XbrlPoint {

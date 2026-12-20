@@ -20,7 +20,11 @@ export interface DcfAssumptions {
   years: number;
 }
 
-export const DEFAULT_ASSUMPTIONS: Omit<DcfAssumptions, "growth"> = { discountRate: 0.09, terminalGrowth: 0.025, years: 10 };
+export const DEFAULT_ASSUMPTIONS: Omit<DcfAssumptions, "growth"> = {
+  discountRate: 0.09,
+  terminalGrowth: 0.025,
+  years: 10,
+};
 
 export interface DcfResult {
   /** Present value of the forecast years' cash flows. */
@@ -38,7 +42,18 @@ export interface DcfResult {
  * t = 1..years, then a Gordon growth terminal value at the end of the last year.
  */
 export function dcf(fcf0: number, a: DcfAssumptions): DcfResult | undefined {
-  if (!isNum(fcf0) || a.years < 1 || a.discountRate <= a.terminalGrowth || a.discountRate <= -1 || a.growth <= -1) return undefined;
+  if (
+    ![a.years, a.growth, a.terminalGrowth, a.discountRate].every(isNum) ||
+    !Number.isInteger(a.years) ||
+    a.years > 100 ||
+    a.terminalGrowth <= -1 ||
+    !isNum(fcf0) ||
+    a.years < 1 ||
+    a.discountRate <= a.terminalGrowth ||
+    a.discountRate <= -1 ||
+    a.growth <= -1
+  )
+    return undefined;
   let pvForecast = 0;
   let cf = fcf0;
   for (let t = 1; t <= a.years; t++) {
@@ -48,7 +63,13 @@ export function dcf(fcf0: number, a: DcfAssumptions): DcfResult | undefined {
   const terminal = (cf * (1 + a.terminalGrowth)) / (a.discountRate - a.terminalGrowth);
   const pvTerminal = terminal / Math.pow(1 + a.discountRate, a.years);
   const enterpriseValue = pvForecast + pvTerminal;
-  return { pvForecast, pvTerminal, enterpriseValue, terminalShare: enterpriseValue ? pvTerminal / enterpriseValue : 0 };
+  if (!Number.isFinite(enterpriseValue)) return;
+  return {
+    pvForecast,
+    pvTerminal,
+    enterpriseValue,
+    terminalShare: enterpriseValue ? pvTerminal / enterpriseValue : 0,
+  };
 }
 
 /** Value per share implied by a DCF: (enterprise value + net cash) / shares. */
@@ -64,7 +85,11 @@ export function dcfPerShare(fcf0: number, netCash: number, shares: number, a: Dc
  * rises steadily with growth. Undefined when free cash flow is not positive or
  * no rate between -50% and +100% a year fits.
  */
-export function impliedGrowth(fcf0: number, targetEv: number, a: Omit<DcfAssumptions, "growth">): number | undefined {
+export function impliedGrowth(
+  fcf0: number,
+  targetEv: number,
+  a: Omit<DcfAssumptions, "growth">,
+): number | undefined {
   if (!isNum(fcf0) || !isNum(targetEv) || fcf0 <= 0 || targetEv <= 0) return undefined;
   const ev = (g: number) => dcf(fcf0, { ...a, growth: g })?.enterpriseValue;
   let lo = -0.5;
@@ -95,10 +120,25 @@ export interface ValuationInputs {
   marketCap: number;
   enterpriseValue: number;
   impliedGrowth?: number;
-  /** Historical revenue CAGR, clamped to 0% to 30% and rounded to half a point, offered as an alternative growth setting. */
-  suggestedGrowth: number;
+  /** Historical revenue CAGR when it fits within the supported scenario range. */
+  suggestedGrowth?: number;
+  balanceDate: string;
+  taxRate: number;
   assumptions: Omit<DcfAssumptions, "growth">;
-  factIds: Record<"fcf" | "cash" | "debt" | "shares" | "price" | "marketCap" | "enterpriseValue" | "netCash" | "impliedGrowth" | "evToSales" | "evToFcf", string | undefined>;
+  factIds: Record<
+    | "fcf"
+    | "cash"
+    | "debt"
+    | "shares"
+    | "price"
+    | "marketCap"
+    | "enterpriseValue"
+    | "netCash"
+    | "impliedGrowth"
+    | "evToSales"
+    | "evToFcf",
+    string | undefined
+  >;
 }
 
 const fmtPct = (x: number) => `${(x * 100).toFixed(1)}%`;
@@ -107,55 +147,135 @@ const fmtPct = (x: number) => `${(x * 100).toFixed(1)}%`;
  * Adds enterprise value, EV multiples and the market-implied growth rate to the
  * fact ledger, and returns the inputs for the valuation panel.
  */
-export function computeValuation(store: FactStore, ticker: string, fin: Financials, market: MarketFacts): { inputs?: ValuationInputs; facts: Record<string, Fact | undefined> } {
+export function computeValuation(
+  store: FactStore,
+  ticker: string,
+  fin: Financials,
+  market: MarketFacts,
+): { inputs?: ValuationInputs; facts: Record<string, Fact | undefined> } {
   const facts: Record<string, Fact | undefined> = {};
   const cur = fin.annual[fin.annual.length - 1];
   const mc = market.marketCap;
   if (!cur || !mc || typeof mc.value !== "number") return { facts };
   const p = `FY${cur.fy}`;
   const get = (id?: string) => (id ? store.get(id) : undefined);
-  const cashF = get(cur.factIds.cash);
-  const debtF = get(cur.factIds.longTermDebt);
-  const cash = (cashF?.value as number | undefined) ?? 0;
-  const debt = (debtF?.value as number | undefined) ?? 0;
-  const k = (name: string) => `${ticker}.valuation.${name}`;
-
-  facts.netCash = cashF
-    ? store.addComputed(k("netCash"), "Net cash (cash minus long-term debt; negative means net debt)", cash - debt, "USD", "cash and equivalents - long-term debt", [cashF, debtF], `end of ${p}`)
-    : undefined;
+  const b = fin.latestBalance;
+  const k = (name: string) => ticker + ".valuation." + name;
+  const stop = (reason: string) => {
+    fin.warnings.push(reason);
+    return { facts };
+  };
+  if (
+    !b ||
+    !b.cash ||
+    !b.longTermDebt ||
+    !b.currentDebt ||
+    !b.shortBorrowings ||
+    [b.cash, b.longTermDebt, b.currentDebt, b.shortBorrowings].some((f) => !isNum(f.value) || f.value < 0)
+  ) {
+    return stop(
+      "Enterprise value and DCF unavailable. Cash, noncurrent debt, current maturities and short borrowings must be reported for the same date.",
+    );
+  }
+  const cash = Number(b.cash.value);
+  const debt = Number(b.longTermDebt.value) + Number(b.currentDebt.value) + Number(b.shortBorrowings.value);
+  const bridge = "Balance at " + b.end;
+  if (b.shortBorrowings.source.concept?.endsWith(":CommercialPaper"))
+    fin.warnings.push(
+      "Short borrowing coverage is limited to commercial paper. Other short-term claims may be missing.",
+    );
+  const debtF = store.addComputed(
+    k("debt"),
+    "Debt in bridge",
+    debt,
+    "USD",
+    "Noncurrent term debt + current maturities + short borrowings",
+    [b.longTermDebt, b.currentDebt, b.shortBorrowings],
+    bridge,
+  )!;
+  facts.netCash = store.addComputed(
+    k("netCash"),
+    "Cash less debt",
+    cash - debt,
+    "USD",
+    "Cash less debt in bridge",
+    [b.cash, debtF],
+    bridge,
+  );
+  const ev = mc.value + debt - cash;
   facts.enterpriseValue = store.addComputed(
     k("enterpriseValue"),
-    "Enterprise value",
-    mc.value - (facts.netCash ? cash - debt : -debt),
+    "Indicative enterprise value",
+    ev,
     "USD",
-    "market cap + long-term debt - cash",
-    [mc, debtF, cashF],
-    mc.period,
+    "Market value less net cash. Other claims and investments excluded.",
+    [mc, facts.netCash],
+    bridge + " · " + mc.period,
   );
-  const ev = facts.enterpriseValue?.value as number | undefined;
   const sales = fin.ttm.revenue ?? get(cur.factIds.revenue);
-  facts.evToSales = store.addComputed(k("evToSales"), `EV to sales (${sales?.period?.startsWith("TTM") ? "trailing twelve months" : sales?.period ?? p})`, safeDiv(ev, sales?.value as number), "x", "enterprise value / revenue", [facts.enterpriseValue, sales], mc.period);
-  const fcfF = get(cur.factIds.freeCashFlow);
-  const fcf = fcfF?.value as number | undefined;
-  facts.evToFcf = isNum(fcf) && fcf > 0 ? store.addComputed(k("evToFcf"), `EV to free cash flow (${p})`, safeDiv(ev, fcf), "x", "enterprise value / free cash flow", [facts.enterpriseValue, fcfF], mc.period) : undefined;
-
+  facts.evToSales = store.addComputed(
+    k("evToSales"),
+    "EV to sales",
+    safeDiv(ev, sales?.value as number),
+    "x",
+    "Enterprise value / sales",
+    [facts.enterpriseValue, sales],
+    sales?.period,
+  );
+  const cashFlow = get(cur.factIds.freeCashFlow),
+    interest = get(cur.factIds.interestPaid);
+  if (
+    !cashFlow ||
+    !interest ||
+    !isNum(interest.value) ||
+    interest.value < 0 ||
+    !get(cur.factIds.operatingCashFlow)?.source.concept?.startsWith("us-gaap:")
+  ) {
+    return stop(
+      "DCF withheld. The US GAAP cash flow proxy needs operating cash flow, capex and cash interest paid.",
+    );
+  }
+  // A scenario assumption, not a claim about the issuer's actual tax shield.
+  const taxRate = 0.25;
+  const fcf = Number(cashFlow.value) + interest.value * (1 - taxRate);
+  const fcfF = store.addComputed(
+    k("fcff"),
+    "Firm cash flow proxy",
+    fcf,
+    "USD",
+    "Operating cash flow less capex + cash interest paid × (1 − assumed 25% tax rate)",
+    [cashFlow, interest],
+    p,
+  )!;
+  facts.evToFcf =
+    fcf > 0
+      ? store.addComputed(
+          k("evToFcf"),
+          "EV / firm cash flow proxy",
+          ev / fcf,
+          "x",
+          "Enterprise value / firm cash flow proxy",
+          [facts.enterpriseValue, fcfF],
+          p,
+        )
+      : undefined;
+  if (fcf <= 0 || ev <= 0) return stop("This DCF requires positive firm cash flow and enterprise value.");
   const a = DEFAULT_ASSUMPTIONS;
-  const g = isNum(fcf) && isNum(ev) ? impliedGrowth(fcf, ev, a) : undefined;
+  const g = impliedGrowth(fcf, ev, a);
   facts.impliedGrowth = store.addComputed(
     k("impliedGrowth"),
-    `Free cash flow growth the share price implies (reverse DCF: ${a.years} years, ${fmtPct(a.discountRate)} discount rate, ${fmtPct(a.terminalGrowth)} terminal growth)`,
+    "Market-implied growth",
     g,
     "percent",
-    `growth g that makes the DCF of ${p} free cash flow equal enterprise value`,
+    `Solve for g so the sum of annual discounted firm cash flows growing at g for ${a.years} years plus discounted Gordon terminal value equals EV. WACC ${fmtPct(a.discountRate)}, terminal growth ${fmtPct(a.terminalGrowth)}.`,
     [fcfF, facts.enterpriseValue],
-    mc.period,
+    p,
   );
-
-  const shares = fin.sharesOutstanding?.value as number | undefined;
-  const price = market.lastClose?.value as number | undefined;
-  if (!isNum(fcf) || !isNum(shares) || !isNum(price) || !isNum(ev)) return { facts };
-  const cagr = fin.ratios.revenueCagr?.value as number | undefined;
-  const suggestedGrowth = Math.round(Math.min(0.3, Math.max(0, isNum(cagr) ? cagr : 0.05)) * 200) / 200;
+  if (!isNum(g)) fin.warnings.push("No implied growth solution in the supported range.");
+  const shares = fin.sharesOutstanding?.value,
+    price = market.lastClose?.value;
+  if (!isNum(shares) || !isNum(price)) return { facts };
+  const historical = fin.ratios.revenueCagr?.value;
   return {
     facts,
     inputs: {
@@ -166,16 +286,18 @@ export function computeValuation(store: FactStore, ticker: string, fin: Financia
       netCash: cash - debt,
       shares,
       price,
-      priceDate: (market.lastClose?.period ?? "").replace(/^close on /, ""),
+      balanceDate: b.end,
+      taxRate,
+      priceDate: market.lastClose?.source.end ?? "",
       marketCap: mc.value,
       enterpriseValue: ev,
       impliedGrowth: g,
-      suggestedGrowth,
+      suggestedGrowth: isNum(historical) && historical >= -0.5 && historical <= 1 ? historical : undefined,
       assumptions: a,
       factIds: {
-        fcf: fcfF?.id,
-        cash: cashF?.id,
-        debt: debtF?.id,
+        fcf: fcfF.id,
+        cash: b.cash.id,
+        debt: debtF.id,
         shares: fin.sharesOutstanding?.id,
         price: market.lastClose?.id,
         marketCap: mc.id,
@@ -187,4 +309,12 @@ export function computeValuation(store: FactStore, ticker: string, fin: Financia
       },
     },
   };
+}
+export function scenarioGrid(v: ValuationInputs, a: DcfAssumptions) {
+  return [-2, -1, 0, 1, 2].map((i) =>
+    [-2, -1, 0, 1, 2].map((j) => {
+      const assumptions = { ...a, discountRate: a.discountRate + i * 0.005, growth: a.growth + j * 0.01 };
+      return { ...assumptions, value: dcfPerShare(v.fcf, v.netCash, v.shares, assumptions) };
+    }),
+  );
 }

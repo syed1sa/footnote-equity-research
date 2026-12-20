@@ -26,10 +26,19 @@ describe("number extraction", () => {
     ]);
   });
   it("ignores years, fiscal labels, dates and citations", () => {
-    expect(extractNumbers("In FY2025 and Q3 FY2026 (filed 2026-02-25, see [F12]) over a 52-week window in 2024.")).toEqual([]);
+    expect(
+      extractNumbers("In FY2025 and Q3 FY2026 (filed 2026-02-25, see [F12]) over a 52-week window in 2024."),
+    ).toEqual([]);
   });
   it("matches a rounded figure to the fact", () => {
-    const f = { id: "F1", key: "k", label: "Revenue", value: 130_497_000_000, unit: "USD", source: { kind: "sec-xbrl", provider: "x", title: "x" } } as Fact;
+    const f = {
+      id: "F1",
+      key: "k",
+      label: "Revenue",
+      value: 130_497_000_000,
+      unit: "USD",
+      source: { kind: "sec-xbrl", provider: "x", title: "x" },
+    } as Fact;
     expect(numberMatchesFact(extractNumbers("$130.5B")[0], f)).toBe(true);
     expect(numberMatchesFact(extractNumbers("$130.50B")[0], f)).toBe(true);
     expect(numberMatchesFact(extractNumbers("$131.5B")[0], f)).toBe(false);
@@ -38,7 +47,10 @@ describe("number extraction", () => {
 
 describe("parsers", () => {
   it("parses the SEC ticker file and matches by ticker or name", () => {
-    const entries = parseTickerFile({ fields: ["cik", "name", "ticker", "exchange"], data: [[1045810, "NVIDIA CORP", "NVDA", "Nasdaq"]] });
+    const entries = parseTickerFile({
+      fields: ["cik", "name", "ticker", "exchange"],
+      data: [[1045810, "NVIDIA CORP", "NVDA", "Nasdaq"]],
+    });
     expect(entries[0].cik).toBe("0001045810");
     expect(matchTicker(entries, "nvda")?.name).toBe("NVIDIA CORP");
     expect(matchTicker(entries, "nvidia")?.ticker).toBe("NVDA");
@@ -50,13 +62,23 @@ describe("parsers", () => {
   });
   it("parses Google News RSS and strips the publisher suffix", () => {
     const xml = `<rss><channel><item><title>Big chip news - Example Wire</title><link>https://x.test/a</link><pubDate>Thu, 10 Dec 2026 12:00:00 GMT</pubDate><source url="https://x.test">Example Wire</source></item></channel></rss>`;
-    expect(parseRss(xml)[0]).toMatchObject({ title: "Big chip news", publisher: "Example Wire", url: "https://x.test/a" });
+    expect(parseRss(xml)[0]).toMatchObject({
+      title: "Big chip news",
+      publisher: "Example Wire",
+      url: "https://x.test/a",
+    });
   });
   it("parses price feeds", () => {
-    expect(parseStooqCsv("Date,Open,High,Low,Close,Volume\n2026-12-10,1,1,1,10.5,100\n2026-12-11,1,1,1,11,100")).toHaveLength(2);
+    expect(
+      parseStooqCsv("Date,Open,High,Low,Close,Volume\n2026-12-10,1,1,1,10.5,100\n2026-12-11,1,1,1,11,100"),
+    ).toHaveLength(2);
     expect(parseFmp([{ date: "2026-12-11", price: 10 }])[0].close).toBe(10);
     expect(parseFmp({ historical: [{ date: "2026-12-11", close: 9 }] })[0].close).toBe(9);
-    expect(parseTiingo([{ date: "2026-12-11T00:00:00.000Z", close: 10, adjClose: 9.5 }])[0]).toEqual({ date: "2026-12-11", close: 9.5 });
+    expect(parseTiingo([{ date: "2026-12-11T00:00:00.000Z", close: 10, adjClose: 9.5 }])[0]).toEqual({
+      date: "2026-12-11",
+      close: 10,
+      adjusted: 9.5,
+    });
   });
 });
 
