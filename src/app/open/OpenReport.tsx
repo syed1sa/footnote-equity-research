@@ -27,20 +27,20 @@ export function OpenReport() {
       <div className="card p-8 text-center">
         <h1 className="text-xl font-semibold">Open a saved report</h1>
         <p className="mt-2 text-sm text-ink-700">
-          Choose a report you downloaded with the JSON button. Claims are checked locally against the saved ledger.
-          The original sources remain unconfirmed.
+          Choose a report you downloaded with the JSON button. Claims are checked locally against the saved
+          ledger. The original sources remain unconfirmed.
         </p>
-        <label className="mt-6 inline-block cursor-pointer rounded-lg bg-ink-900 px-5 py-2.5 text-sm font-medium text-white hover:bg-ink-800">
+        <label className="mt-6 inline-block w-full max-w-xs cursor-pointer rounded-lg bg-ink-900 px-5 py-2.5 text-sm font-medium text-white hover:bg-ink-800">
           Choose a file
           <input
             type="file"
             accept="application/json,.json"
-            className="block max-w-full mt-2"
+            className="mt-2 block w-full min-w-0 text-xs"
             onChange={(e) => e.target.files?.[0] && load(e.target.files[0])}
           />
         </label>
         {error && (
-          <p role="alert" className="mt-4 text-sm text-red-600">
+          <p role="alert" className="mt-4 break-words text-sm text-red-600">
             {error}
           </p>
         )}

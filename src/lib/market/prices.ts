@@ -10,6 +10,7 @@ export interface PriceResult {
   asOf?: string;
   fallback?: boolean;
   splitDates?: string[];
+  session?: ReturnType<typeof parseSession>;
 }
 
 const isoDaysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
@@ -220,6 +221,7 @@ export async function loadPrices(ticker: string): Promise<PriceResult | undefine
         fallback: !!errors.length,
         basis: "raw",
         currency: result?.meta?.currency,
+        session: parseSession(result?.meta, t.replace(".", "-")),
         splitDates: Object.values(result?.events?.splits ?? {}).map((s) =>
           new Date(s.date * 1000).toISOString().slice(0, 10),
         ),

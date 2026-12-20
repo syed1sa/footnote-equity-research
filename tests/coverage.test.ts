@@ -260,3 +260,47 @@ it("limits scheduled access to the accounting panel and its own quota", async ()
   vi.stubEnv("FOOTNOTE_CHECKS_HASH", "");
   expect((await checkEvaluationAccess(request(token)))?.status).toBe(401);
 });
+
+it("uses an independently timestamped snapshot when the intraday feed fails", async () => {
+  const session = {
+    price: 101.5,
+    time: "2026-12-18T21:00:00.000Z",
+    url: "https://finance.yahoo.com/quote/ACME/",
+  };
+  const r = await runResearch("ACME", () => {}, {
+    sources: {
+      ...fixtureSources,
+      loadSession: async () => {
+        throw Error("timeout");
+      },
+      loadPrices: async (t) => {
+        const history = await fixtureSources.loadPrices(t);
+        return history && { ...history, session };
+      },
+    },
+    peerTickers: [],
+    useLlm: false,
+  });
+  expect(r.facts.find((f) => f.key === "ACME.price.session")?.value).toEqual(101.5);
+  expect(r.valuation?.price).toEqual(r.prices.at(-1)?.close);
+});
+
+it("validates a zero-cost gateway response before using it", async () => {
+  vi.stubEnv("FOOTNOTE_FREE_AI", "true");
+  const transport = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ data: [{ id: freeModel, pricing: { input: "0", output: "0" } }] }))
+    .mockResolvedValueOnce(
+      Response.json({ choices: [{ finish_reason: "stop", message: { content: '{"order":[1,0]}' } }] }),
+    );
+  vi.stubGlobal("fetch", transport);
+  const r = await runs.run({ id: "test", signal: new AbortController().signal, oidc: "fixture" }, () =>
+    gatewayJson(
+      { user: "sample", system: "order", schema: {}, validate: z.object({ order: z.array(z.number()) }) },
+      100,
+    ),
+  );
+  expect(r.data.order).toEqual([1, 0]);
+  expect(transport).toHaveBeenCalledTimes(2);
+  expect(transport.mock.calls[1][1].redirect).toEqual("error");
+});

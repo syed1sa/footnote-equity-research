@@ -141,7 +141,7 @@ export async function runResearch(
   const filings = pickFilings(profile);
 
   // 2. Filings, market and news agents run in parallel.
-  const [fin, priceData, rawNews, quote] = await Promise.all([
+  const [fin, priceData, rawNews, intraday] = await Promise.all([
     step(
       "filings",
       async () => {
@@ -207,6 +207,10 @@ export async function runResearch(
     ),
     src.loadSession?.(profile.ticker).catch(() => undefined),
   ]);
+  // Both Yahoo endpoints carry a time-stamped regular-market price. A
+  // daily bar alone never substitutes for an actual session observation.
+  const snapshot = priceData?.session;
+  const quote = snapshot && (!intraday || snapshot.time > intraday.time) ? snapshot : intraday;
   if (quote && !fin.referenceOnly) {
     const at = quote.time.slice(0, 16).replace("T", " ") + " UTC";
     store.add(
