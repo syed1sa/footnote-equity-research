@@ -110,6 +110,21 @@ test("recalculate, export and locally recheck files", async ({ page }) => {
   await open({ ...body, profile: { ...body.profile, name: "AnUnbrokenName".repeat(60) } });
   await expect(page.getByRole("heading", { level: 1, name: /AnUnbrokenName/ })).toBeVisible();
   await fits(page);
+  // A full native-currency amount must fit without splitting the digits at 320px.
+  await open({
+    ...body,
+    referenceOnly: true,
+    annual: [], quarters: [], prices: [], peers: [],
+    valuation: undefined, quality: undefined, scenario: undefined,
+    facts: [{
+      ...body.facts[0], key: "ACME.original.revenue.us-gaap:Revenues.USD",
+      label: "Revenues", unit: "text", value: "USD 113164000000",
+    }],
+  });
+  const amount = page.getByText("USD 113,164,000,000", { exact: true });
+  await expect(amount).toBeVisible();
+  expect(await amount.evaluate((e) => e.clientHeight <= parseFloat(getComputedStyle(e).lineHeight) + 1)).toBe(true);
+  await fits(page);
   body.note.summary = "Revenue was $99.99B [F77].";
   body.check.score = 100;
   await open(body);

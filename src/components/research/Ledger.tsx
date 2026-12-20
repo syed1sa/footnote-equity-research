@@ -2,6 +2,15 @@
 import { useState, useMemo } from "react";
 import { formatFactValue } from "@/lib/facts";
 import type { Fact } from "@/lib/types";
+// Preserve the filing's exact digits, including any fractional precision.
+function displayAmount(f: Fact) {
+  const text = formatFactValue(f);
+  if (f.unit !== "text" || !f.key.includes(".original.")) return text;
+  return text.replace(/^([A-Z]{3} -?)(\d{4,18})(?=\.|$)/, (_, unit, digits: string) =>
+    unit + digits.replace(/\B(?=(\d{3})+(?!\d))/g, ","),
+  );
+}
+
 export function Ledger({ facts, onCite }: { facts: Fact[]; onCite: (id: string) => void }) {
   const [q, setQ] = useState(""),
     [filter, setFilter] = useState("all"),
@@ -70,13 +79,19 @@ export function Ledger({ facts, onCite }: { facts: Fact[]; onCite: (id: string) 
             className="grid w-full grid-cols-[3rem_minmax(0,1fr)_minmax(4rem,25%)] gap-2 py-3 text-left text-sm hover:bg-ink-100"
           >
             <span className="font-mono text-xs text-accent-600">{f.id}</span>
-            <span>
+            <span className={f.unit === "text" ? "col-span-2 md:col-span-1" : undefined}>
               {f.label}
               <small className="block text-ink-700">
                 {f.key.split(".")[0]} · {f.period} · {f.source.provider}
               </small>
             </span>
-            <span className="text-right font-medium">{formatFactValue(f)}</span>
+            <span
+              className={f.unit === "text"
+                ? "col-span-2 col-start-2 font-medium md:col-auto md:text-right"
+                : "text-right font-medium"}
+            >
+              {displayAmount(f)}
+            </span>
           </button>
         ))}
       </div>
