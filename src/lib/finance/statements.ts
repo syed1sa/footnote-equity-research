@@ -30,6 +30,8 @@ const LABELS: Record<LineItem, string> = {
   totalAssets: "Total assets",
   totalLiabilities: "Total liabilities",
   equity: "Shareholders' equity",
+  consolidatedEquity: "Equity including noncontrolling interests",
+  dilutedIncome: "Net income available to diluted common shares",
   liabilitiesAndEquity: "Total liabilities and equity",
   currentAssets: "Current assets",
   currentLiabilities: "Current liabilities",
@@ -123,7 +125,13 @@ export interface Financials {
   referenceOnly?: boolean;
   warnings: string[];
   annual: AnnualRow[];
-  latestBalance?: { end: string; cash?: Fact; longTermDebt?: Fact; currentDebt?: Fact; shortBorrowings?: Fact };
+  latestBalance?: {
+    end: string;
+    cash?: Fact;
+    longTermDebt?: Fact;
+    currentDebt?: Fact;
+    shortBorrowings?: Fact;
+  };
   quarters: { revenue: QuarterObs[]; netIncome: QuarterObs[] };
   ttm: { revenue?: Fact; netIncome?: Fact };
   sharesOutstanding?: Fact;
@@ -149,7 +157,7 @@ export function buildFinancials(
   const calendar = issuerCalendar(facts);
   const currencies = currencyCoverage(facts);
   const series = new Map<LineItem, Map<number, Observation>>();
-  for (const item of [...ROW_ITEMS, "liabilitiesAndEquity" as LineItem])
+  for (const item of [...ROW_ITEMS, "liabilitiesAndEquity" as LineItem, "consolidatedEquity" as LineItem])
     series.set(item, annualSeries(facts, item, cik, warnings, calendar));
 
   const allYears = new Set<number>();
@@ -172,7 +180,12 @@ export function buildFinancials(
 
   const annual: AnnualRow[] = fys.map((fy) => {
     const anchor = series.get("revenue")!.get(fy) ?? series.get("netIncome")!.get(fy)!;
-    const row: AnnualRow = { fy, periodStart: anchor.start, periodEnd: anchor.end, factIds: {} };
+    const row: AnnualRow = {
+      fy,
+      periodStart: anchor.start,
+      periodEnd: anchor.end,
+      factIds: {},
+    };
     for (const item of ROW_ITEMS) {
       const obs = series.get(item)!.get(fy);
       if (!obs) continue;
@@ -186,7 +199,12 @@ export function buildFinancials(
       if (!row.periodEnd || obs.end > row.periodEnd) row.periodEnd = obs.end;
     }
     // Derive gross profit and liabilities when they are not tagged directly.
-    if (!isNum(row.grossProfit) && isNum(row.revenue) && isNum(row.costOfRevenue)) {
+    if (
+      !isNum(row.grossProfit) &&
+      !series.get("revenue")!.get(fy)?.includesOtherIncome &&
+      isNum(row.revenue) &&
+      isNum(row.costOfRevenue)
+    ) {
       row.grossProfit = row.revenue - row.costOfRevenue;
       const f = store.addComputed(
         `${kp}${ticker}.grossProfit.FY${fy}`,
@@ -200,16 +218,33 @@ export function buildFinancials(
       if (f) row.factIds.grossProfit = f.id;
     }
     const le = series.get("liabilitiesAndEquity")!.get(fy);
-    if (!isNum(row.totalLiabilities) && le && le.end === row.periodEnd && isNum(row.equity)) {
+    const allEquity = series.get("consolidatedEquity")!.get(fy);
+    const temporary = [
+      "RedeemableNoncontrollingInterestEquityCarryingAmount",
+      "TemporaryEquityCarryingAmount",
+    ].some((k) =>
+      facts.facts["us-gaap"]?.[k]?.units.USD?.some((p) => p.end === row.periodEnd && p.val !== 0),
+    );
+    if (
+      !isNum(row.totalLiabilities) &&
+      !temporary &&
+      le &&
+      le.end === row.periodEnd &&
+      isNum(row.equity) &&
+      (!allEquity || allEquity.end === le.end)
+    ) {
       const leFact = addObservation(store, ticker, le, `FY${fy}`, kp);
-      row.totalLiabilities = le.value - row.equity;
+      const equityFact = allEquity
+        ? addObservation(store, ticker, allEquity, `FY${fy}`, kp)
+        : store.get(row.factIds.equity!);
+      row.totalLiabilities = le.value - (allEquity?.value ?? row.equity);
       const f = store.addComputed(
         `${kp}${ticker}.totalLiabilities.FY${fy}`,
         "Total liabilities (liabilities and equity minus equity)",
         row.totalLiabilities,
         "USD",
         "liabilitiesAndEquity - equity",
-        [leFact, row.factIds.equity],
+        [leFact, equityFact],
         `FY${fy}`,
       );
       if (f) row.factIds.totalLiabilities = f.id;
@@ -294,7 +329,9 @@ export function buildFinancials(
 
   const quarterRows: QuarterRow[] = [];
   if (!kp) {
-    const ends = [...new Set([...quarters.revenue, ...quarters.netIncome].map((q) => q.end))].sort().slice(-8);
+    const ends = [...new Set([...quarters.revenue, ...quarters.netIncome].map((q) => q.end))]
+      .sort()
+      .slice(-8);
     for (const end of ends) {
       const r = quarters.revenue.find((q) => q.end === end);
       const n = quarters.netIncome.find((q) => q.end === end);
@@ -325,7 +362,10 @@ export function buildFinancials(
     warnings.push("A newer currency is unavailable for comparison.");
   const latestBalance = balanceAtLatestFiling(facts, ticker, cik, kp, store, annual.at(-1), warnings);
   return {
-    warnings,
+    warnings: [...new Set(warnings)].filter((w) => {
+      const conflict = w.match(/^Review \w+ ending (\d{4}-\d{2}-\d{2})/);
+      return !conflict || !annual[0] || conflict[1] >= annual[0].periodEnd;
+    }),
     latestBalance,
     annual,
     quarters,

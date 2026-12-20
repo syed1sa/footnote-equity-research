@@ -2,7 +2,7 @@ import { gzip, gunzip } from "node:zlib";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { shared, redis, secSlot, reserve } from "./coordination";
+import { shared, recall, remember, acquire, release, secSlot, reserve } from "./coordination";
 import { runSignal, runs } from "./runtime";
 export class HttpError extends Error {
   constructor(
@@ -21,7 +21,10 @@ export interface FetchOpts {
 const cache = new Map<string, { body: unknown; size: number; until: number }>();
 let bytes = 0;
 const cap = 48 * 1024 * 1024;
-const pending = new Map<string, { promise: Promise<unknown>; controller: AbortController; readers: number }>();
+const pending = new Map<
+  string,
+  { promise: Promise<unknown>; controller: AbortController; readers: number }
+>();
 function evict(k: string) {
   bytes -= cache.get(k)?.size ?? 0;
   cache.delete(k);
@@ -34,7 +37,7 @@ async function encodeCache(text: string, size: number) {
   return size < 128000 ? "r" + text : "z" + (await compress(text)).toString("base64");
 }
 async function readCache(key: string) {
-  const value = await redis("GET", key);
+  const value = await recall(key);
   if (typeof value !== "string") return;
   return value.startsWith("z")
     ? (await inflate(Buffer.from(value.slice(1), "base64"), { maxOutputLength: cap })).toString()
@@ -55,7 +58,7 @@ async function request(key: string, url: string, opts: FetchOpts, signal: AbortS
         signal.throwIfAborted();
         const cached = await readCache(cacheKey);
         if (typeof cached === "string") return parse(cached, opts.as);
-        locked = (await redis("SET", lockKey, owner, "NX", "PX", 45000)) === "OK";
+        locked = await acquire(lockKey, owner, 45000);
         if (locked) {
           // The previous lease may have finished between GET and SET NX.
           const filled = await readCache(cacheKey);
@@ -65,7 +68,9 @@ async function request(key: string, url: string, opts: FetchOpts, signal: AbortS
         await delay(250, undefined, { signal });
       }
     }
-    if (!(await reserve("all-providers", Number(process.env.TOTAL_PROVIDER_REQUESTS_PER_HOUR ?? 1800), 3600000)))
+    if (
+      !(await reserve("all-providers", Number(process.env.TOTAL_PROVIDER_REQUESTS_PER_HOUR ?? 1800), 3600000))
+    )
       throw new HttpError(429, host);
     if (!(await reserve("provider:" + host, Number(process.env.PROVIDER_REQUESTS_PER_HOUR ?? 600), 3600000)))
       throw new HttpError(429, host);
@@ -83,21 +88,14 @@ async function request(key: string, url: string, opts: FetchOpts, signal: AbortS
     }
     if (locked && size <= cap) {
       const encoded = await encodeCache(data, size);
-      if (Buffer.byteLength(encoded) <= 4_000_000) await redis("SET", cacheKey, encoded, "EX", ttl);
+      if (Buffer.byteLength(encoded) <= 4_000_000) await remember(cacheKey, encoded, ttl * 1000);
     }
     return body;
   } catch (e) {
     if (e instanceof HttpError) throw e;
     throw new HttpError(signal.aborted ? 408 : 502, host);
   } finally {
-    if (locked)
-      await redis(
-        "EVAL",
-        "if redis.call('GET',KEYS[1]) == ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0",
-        1,
-        lockKey,
-        owner,
-      ).catch(() => null);
+    if (locked) await release(lockKey, owner).catch(() => null);
     console.info("provider", { run: runs.getStore()?.id, host, ms: Date.now() - started });
   }
 }

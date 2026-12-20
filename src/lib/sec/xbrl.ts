@@ -24,11 +24,10 @@ export const CONCEPTS = {
   operatingIncome: ["us-gaap:OperatingIncomeLoss", "ifrs-full:ProfitLossFromOperatingActivities"],
   netIncome: [
     "us-gaap:NetIncomeLoss",
-    "us-gaap:NetIncomeLossAvailableToCommonStockholdersBasic",
-    "us-gaap:ProfitLoss",
     "ifrs-full:ProfitLossAttributableToOwnersOfParent",
     "ifrs-full:ProfitLoss",
   ],
+  dilutedIncome: ["us-gaap:NetIncomeLossAvailableToCommonStockholdersDiluted"],
   epsDiluted: ["us-gaap:EarningsPerShareDiluted", "ifrs-full:DilutedEarningsLossPerShare"],
   operatingCashFlow: [
     "us-gaap:NetCashProvidedByUsedInOperatingActivities",
@@ -40,16 +39,15 @@ export const CONCEPTS = {
     "us-gaap:PaymentsToAcquireProductiveAssets",
     "ifrs-full:PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",
   ],
-  researchAndDevelopment: ["us-gaap:ResearchAndDevelopmentExpense", "ifrs-full:ResearchAndDevelopmentExpense"],
+  researchAndDevelopment: [
+    "us-gaap:ResearchAndDevelopmentExpense",
+    "ifrs-full:ResearchAndDevelopmentExpense",
+  ],
   dilutedShares: ["us-gaap:WeightedAverageNumberOfDilutedSharesOutstanding"],
   totalAssets: ["us-gaap:Assets", "ifrs-full:Assets"],
   totalLiabilities: ["us-gaap:Liabilities", "ifrs-full:Liabilities"],
-  equity: [
-    "us-gaap:StockholdersEquity",
-    "us-gaap:StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
-    "ifrs-full:EquityAttributableToOwnersOfParent",
-    "ifrs-full:Equity",
-  ],
+  equity: ["us-gaap:StockholdersEquity", "ifrs-full:EquityAttributableToOwnersOfParent", "ifrs-full:Equity"],
+  consolidatedEquity: ["us-gaap:StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"],
   liabilitiesAndEquity: ["us-gaap:LiabilitiesAndStockholdersEquity", "ifrs-full:EquityAndLiabilities"],
   currentAssets: ["us-gaap:AssetsCurrent", "ifrs-full:CurrentAssets"],
   currentLiabilities: ["us-gaap:LiabilitiesCurrent", "ifrs-full:CurrentLiabilities"],
@@ -69,6 +67,7 @@ export const INSTANT_ITEMS = new Set<LineItem>([
   "totalLiabilities",
   "equity",
   "liabilitiesAndEquity",
+  "consolidatedEquity",
   "currentAssets",
   "currentLiabilities",
   "cash",
@@ -82,6 +81,7 @@ const QUARTER_FORMS = new Set(["10-Q", "10-Q/A"]);
 
 export interface Observation {
   selection?: string;
+  includesOtherIncome?: boolean;
   item: LineItem;
   concept: string;
   value: number;
@@ -150,13 +150,30 @@ function choose(item: LineItem, group: Observation[], warnings: string[]) {
   // Totals may supersede historical aliases. Component amounts and
   // differently scoped earnings are not interchangeable with totals.
   const rank = (o: Observation) =>
-    /GoodsNet|AvailableToCommon|ContinuingOperations|AttributableToOwners/.test(o.concept) ? 1 : 0;
-  const prefer = group.filter(
+    /GoodsNet|ContinuingOperations|AttributableToOwners/.test(o.concept) ? 1 : 0;
+  // When total revenue and contract sales are separately tagged in
+  // the same filing, the latter may exclude membership or other income.
+  const separateSales = group.filter(
     (o) =>
-      item !== "shortBorrowings" ||
-      !group.some((g) => g.concept.endsWith(":ShortTermBorrowings")) ||
-      o.concept.endsWith(":ShortTermBorrowings"),
+      item === "revenue" &&
+      o.concept === "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax" &&
+      group.some(
+        (total) =>
+          total.concept === "us-gaap:Revenues" &&
+          total.accession === o.accession &&
+          total.start === o.start &&
+          total.end === o.end &&
+          total.value > o.value,
+      ),
   );
+  const prefer = group
+    .filter((o) => !separateSales.includes(o))
+    .filter(
+      (o) =>
+        item !== "shortBorrowings" ||
+        !group.some((g) => g.concept.endsWith(":ShortTermBorrowings")) ||
+        o.concept.endsWith(":ShortTermBorrowings"),
+    );
   prefer.sort((a, b) => rank(a) - rank(b) || b.filed.localeCompare(a.filed));
   const best = prefer[0];
   const incompatible =
@@ -182,10 +199,20 @@ function choose(item: LineItem, group: Observation[], warnings: string[]) {
     best.selection =
       "Selected latest comparable filing and preferred aggregate. Candidates: " +
       group.map((o) => o.concept + " " + o.filed + " " + o.value + " (" + o.accession + ")").join(", ");
+  if (separateSales.some((s) => s.accession === best.accession)) {
+    best.includesOtherIncome = true;
+    best.selection = "Total revenue includes amounts outside contract sales. " + best.selection;
+  }
   return best;
 }
 
-function toObservation(item: LineItem, concept: string, unit: string, p: XbrlPoint, cik: string): Observation {
+function toObservation(
+  item: LineItem,
+  concept: string,
+  unit: string,
+  p: XbrlPoint,
+  cik: string,
+): Observation {
   return {
     item,
     concept,
@@ -302,7 +329,9 @@ export function quarterlySeries(
   // Label quarters relative to the fiscal year they fall in.
   for (const q of sorted) {
     const period = [...annual].find(([, o]) => o.start && o.start <= q.start! && o.end >= q.end);
-    const prev = [...annual].filter(([, o]) => o.end < q.end).sort((a, b) => b[1].end.localeCompare(a[1].end))[0];
+    const prev = [...annual]
+      .filter(([, o]) => o.end < q.end)
+      .sort((a, b) => b[1].end.localeCompare(a[1].end))[0];
     const elapsed = prev ? daysBetween(prev[1].end, q.end) : Infinity;
     if (period)
       q.label = `Q${Math.min(4, Math.max(1, Math.round((daysBetween(period[1].start!, q.end) + 1) / 91)))} FY${period[0]}`;
@@ -381,4 +410,27 @@ export function filingBalance(facts: CompanyFactsFile, cik: string, annualEnd: s
     if (list.length) items[k] = choose(k, list, warnings);
   }
   return { items, end };
+}
+
+/** An issuer with quarterly forms and no annual filing under this CIK can
+ * provide a dated snapshot only. A missing annual metric is not enough. */
+export function interimEnd(file: CompanyFactsFile) {
+  let end = "";
+  for (const item of Object.values(file.facts?.["us-gaap"] ?? {})) {
+    for (const row of item.units.USD ?? []) {
+      if (ANNUAL_FORMS.has(row.form)) return;
+      if (QUARTER_FORMS.has(row.form) && row.end > end) end = row.end;
+    }
+  }
+  return end || undefined;
+}
+export function quarterAt(file: CompanyFactsFile, cik: string, item: LineItem, end: string) {
+  if (!INSTANT_ITEMS.has(item))
+    return quarterlySeries(file, item, cik).find((q) => q.end === end && !q.derived);
+  const values = CONCEPTS[item].flatMap((tag) =>
+    (pointsFor(file, tag, ["USD"])?.points ?? [])
+      .filter((p) => p.end === end && !p.start && QUARTER_FORMS.has(p.form) && Number.isFinite(p.val))
+      .map((p) => toObservation(item, tag, "USD", p, cik)),
+  );
+  return values.length ? choose(item, values, []) : undefined;
 }

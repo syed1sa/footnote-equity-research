@@ -10,7 +10,7 @@ import { triageNews, suggestPeers } from "./agents/news-triage";
 import { curatedPeers } from "./peers";
 import * as edgar from "./sec/edgar";
 import { referenceOnly } from "./finance/raw-statements";
-import { hasUsdFinancials, daysBetween } from "./sec/xbrl";
+import { hasUsdFinancials, daysBetween, interimEnd } from "./sec/xbrl";
 import * as prices from "./market/prices";
 import * as news from "./news/news";
 import type {
@@ -59,7 +59,11 @@ type Emit = (e: PipelineEvent) => void;
 
 export class PipelineError extends Error {}
 
-export async function runResearch(query: string, emit: Emit, opts: PipelineOptions = {}): Promise<ResearchReport> {
+export async function runResearch(
+  query: string,
+  emit: Emit,
+  opts: PipelineOptions = {},
+): Promise<ResearchReport> {
   const src = opts.sources ?? liveSources;
   const useLlm = opts.useLlm ?? llmAvailable();
   const started = Date.now(),
@@ -75,7 +79,13 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
       signal?.throwIfAborted();
       const r = await fn();
       signal?.throwIfAborted();
-      emit({ type: "agent", agent, status: "done", message: doneMsg?.(r), ms: Date.now() - t0 });
+      emit({
+        type: "agent",
+        agent,
+        status: "done",
+        message: doneMsg?.(r),
+        ms: Date.now() - t0,
+      });
       return r;
     } catch (e) {
       emit({
@@ -120,8 +130,10 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
         const facts = await src.loadCompanyFacts(profile.cik);
         if (Number(facts.cik) !== Number(profile.cik))
           throw new PipelineError("Issuer identity did not match the statement file.");
-        if (!hasUsdFinancials(facts)) {
-          const raw = referenceOnly(facts, profile.ticker, profile.cik, store);
+        const usd = hasUsdFinancials(facts);
+        const quarterEnd = usd ? interimEnd(facts) : undefined;
+        if (quarterEnd || !usd) {
+          const raw = referenceOnly(facts, profile.ticker, profile.cik, store, quarterEnd);
           if (!store.all().length) throw new PipelineError("This issuer has no supported statement tags.");
           return raw;
         }
@@ -162,8 +174,14 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
   ]);
 
   // 3. Financials agent: valuation and price statistics, all computed in code.
-  let valuation: { inputs?: ValuationInputs; facts: Record<string, Fact | undefined> } = { facts: {} };
-  let quality: { result?: QualityResult; facts: Record<string, Fact | undefined> } = { facts: {} };
+  let valuation: {
+    inputs?: ValuationInputs;
+    facts: Record<string, Fact | undefined>;
+  } = { facts: {} };
+  let quality: {
+    result?: QualityResult;
+    facts: Record<string, Fact | undefined>;
+  } = { facts: {} };
   const market = await step(
     "financials",
     async () => {
@@ -190,7 +208,10 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
   );
 
   // 4. News agent triage and peers agent.
-  let newsItems: NewsItem[] = (rawNews?.items ?? []).map((n, i) => ({ ...n, id: `N${i + 1}` }));
+  let newsItems: NewsItem[] = (rawNews?.items ?? []).map((n, i) => ({
+    ...n,
+    id: `N${i + 1}`,
+  }));
   const [triaged, peers] = await Promise.all([
     (async () => {
       if (fin.referenceOnly || !useLlm || !newsItems.length) return newsItems;
@@ -218,7 +239,8 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
               warnings,
               opts.peerTickers,
             ),
-      (rows) => (rows.length ? `${rows.length} peers: ${rows.map((r) => r.ticker).join(", ")}` : "no peers found"),
+      (rows) =>
+        rows.length ? `${rows.length} peers: ${rows.map((r) => r.ticker).join(", ")}` : "no peers found",
     ),
   ]);
   newsItems = triaged.slice(0, 12);
@@ -315,7 +337,12 @@ export async function runResearch(query: string, emit: Emit, opts: PipelineOptio
       warnings.push(
         "Narrative withheld. The summary or a section did not reconcile with the ledger. Review exceptions and retry.",
       );
-    note = { headline: "Summary unavailable", sections: [], summary: "", writer: "template" };
+    note = {
+      headline: "Summary unavailable",
+      sections: [],
+      summary: "",
+      writer: "template",
+    };
   }
   const check = await step(
     "checker",
@@ -388,7 +415,12 @@ export function addPeerMedians(
   fin: Financials,
   market: MarketFacts,
 ) {
-  const metrics: { key: keyof PeerRow & string; label: string; unit: "percent" | "x"; subject?: Fact }[] = [
+  const metrics: {
+    key: keyof PeerRow & string;
+    label: string;
+    unit: "percent" | "x";
+    subject?: Fact;
+  }[] = [
     { key: "pe", label: "Peer median P/E", unit: "x", subject: market.pe },
     { key: "ps", label: "Peer median P/S", unit: "x", subject: market.ps },
     {
@@ -397,7 +429,12 @@ export function addPeerMedians(
       unit: "percent",
       subject: fin.ratios.operatingMargin,
     },
-    { key: "grossMargin", label: "Peer median gross margin", unit: "percent", subject: fin.ratios.grossMargin },
+    {
+      key: "grossMargin",
+      label: "Peer median gross margin",
+      unit: "percent",
+      subject: fin.ratios.grossMargin,
+    },
     {
       key: "revenueGrowth",
       label: "Peer median revenue growth",
@@ -410,10 +447,15 @@ export function addPeerMedians(
     const seen = new Set<string>();
     const rows = peers.filter((p) => {
       const id = p.cik ? String(Number(p.cik)) : p.ticker;
-      if (seen.has(id) || p.ticker === ticker || !p.factIds[m.key] || typeof p[m.key] !== "number") return false;
+      if (seen.has(id) || p.ticker === ticker || !p.factIds[m.key] || typeof p[m.key] !== "number")
+        return false;
       if (m.unit === "x") {
         const end = m.key === "pe" ? "earningsEnd" : "salesEnd";
-        if (p.basis !== target.basis || !near(p.quoteDate, target.quoteDate, 7) || !near(p[end], target[end], 90))
+        if (
+          p.basis !== target.basis ||
+          !near(p.quoteDate, target.quoteDate, 7) ||
+          !near(p[end], target[end], 90)
+        )
           return false;
       } else if (p.fy !== fin.annual.at(-1)?.fy || !near(p.periodEnd, fin.annual.at(-1)?.periodEnd, 90))
         return false;
@@ -505,7 +547,11 @@ async function buildPeers(
           src.loadSubmissions(e.cik),
           src.loadPrices(e.ticker).catch(() => undefined),
         ]);
-        if (Number(subs.cik) !== Number(e.cik) || Number(facts.cik) !== Number(e.cik) || !hasUsdFinancials(facts))
+        if (
+          Number(subs.cik) !== Number(e.cik) ||
+          Number(facts.cik) !== Number(e.cik) ||
+          !hasUsdFinancials(facts)
+        )
           throw Error("Unsupported peer data");
         const peerProfile = edgar.parseSubmissions(e, subs);
         const fin = buildFinancials(facts, e.ticker, e.cik, store, {

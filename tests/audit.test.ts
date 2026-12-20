@@ -58,7 +58,8 @@ describe("Claim and file boundaries", () => {
     const rev = byKey("revenue.FY2025")!,
       g = byKey("ratio.revenueGrowth.FY2025")!;
     expect(
-      checkNote({ ...demo.note, sections: [], summary: `Revenue was $1.5B in FY2025 [${rev.id}].` }, demo).issues,
+      checkNote({ ...demo.note, sections: [], summary: `Revenue was $1.5B in FY2025 [${rev.id}].` }, demo)
+        .issues,
     ).toEqual([]);
     const decline = { ...g, value: -0.25 };
     expect(
@@ -132,7 +133,15 @@ describe("Claim and file boundaries", () => {
   it("rejects duplicate model sections and references", () => {
     const store = new FactStore();
     const fin = buildFinancials(acmeFacts(), "ACME", "1", store);
-    const ctx = { profile: demo.profile, fin, market: {}, facts: store.all(), peers: [], news: [], filings: [] };
+    const ctx = {
+      profile: demo.profile,
+      fin,
+      market: {},
+      facts: store.all(),
+      peers: [],
+      news: [],
+      filings: [],
+    };
     const sections = catalogue(ctx).map((g) => ({ id: g.id, facts: g.facts.map((f) => f.id) }));
     expect(applyPlan(ctx, { sections }, "model").writer).toBe("llm");
     const bad = structuredClone(sections);
@@ -238,7 +247,11 @@ describe("Accounting", () => {
       point("2024-02-04", "2025-02-01", 2024, "2025-03-12"),
       point("2023-01-29", "2024-02-03", 2024, "2025-03-12"),
     ];
-    const f = { cik: 27419, entityName: "Target", facts: { "us-gaap": { Revenues: { units: { USD: points } } } } };
+    const f = {
+      cik: 27419,
+      entityName: "Target",
+      facts: { "us-gaap": { Revenues: { units: { USD: points } } } },
+    };
     expect(annualSeries(f, "revenue", "27419").get(2024)?.end).toBe("2025-02-01");
     expect(annualSeries(f, "revenue", "27419").get(2023)?.end).toBe("2024-02-03");
     points.splice(0, 3, point("2024-01-29", "2025-01-26", 2025, "2025-02-28"));
@@ -346,7 +359,9 @@ describe("Market and comparison eligibility", () => {
         loadCompanyFacts: async () => {
           const f = acmeFacts();
           if (mode === "stale shares")
-            f.facts.dei.EntityCommonStockSharesOutstanding.units.shares.forEach((p) => (p.end = "2025-12-31"));
+            f.facts.dei.EntityCommonStockSharesOutstanding.units.shares.forEach(
+              (p) => (p.end = "2025-12-31"),
+            );
           return f;
         },
       };
@@ -429,10 +444,13 @@ describe("Delivery and operational checks", () => {
     expect(result.checks.filter((c) => c.status === "untested")).toHaveLength(2);
   });
   it("reports terminal EOF, malformed data and a single terminal result", async () => {
-    const parse = (line: string) => readReport(new Response(line).body!, () => {}, new AbortController().signal);
+    const parse = (line: string) =>
+      readReport(new Response(line).body!, () => {}, new AbortController().signal);
     await expect(parse(" ")).rejects.toThrow(/ended/);
     await expect(parse("broken")).rejects.toThrow(/Malformed/);
-    await expect(parse(JSON.stringify({ type: "result", report: demo }) + "\ninvalid")).resolves.toMatchObject({
+    await expect(
+      parse(JSON.stringify({ type: "result", report: demo }) + "\ninvalid"),
+    ).resolves.toMatchObject({
       origin: "demo",
     });
   });
@@ -481,7 +499,9 @@ describe("Audit edge cases", () => {
   });
   it("requires a matching submissions CIK", async () => {
     await expect(
-      run({ loadSubmissions: async (cik) => ({ ...(await fixtureSources.loadSubmissions(cik)), cik: "99" }) }),
+      run({
+        loadSubmissions: async (cik) => ({ ...(await fixtureSources.loadSubmissions(cik)), cik: "99" }),
+      }),
     ).rejects.toThrow(/identity/);
   });
   it("rejects tampered quality results, valuation assumptions and mislinked rows", () => {
@@ -551,5 +571,93 @@ describe("Audit edge cases", () => {
     expect(result.complete).toBe(false);
     expect(result.checks.some((r) => r.status === "untested")).toBe(true);
     expect(result.checks.some((r) => r.status === "n/a")).toBe(true);
+  });
+});
+
+describe("Filing presentation and scope", () => {
+  it("uses co-reported totals for sales and the matching nine-month check without inferring gross profit", async () => {
+    const report = await changed((f) => {
+      const tags = f.facts["us-gaap"];
+      tags.Revenues = structuredClone(tags.RevenueFromContractWithCustomerExcludingAssessedTax);
+      for (const p of tags.Revenues.units.USD) p.val *= 1.1;
+      const checked = identityChecks("ACME", f, "1");
+      expect(checked.find((x) => x.check.startsWith("Q1"))?.status).toBe("pass");
+      expect(annualSeries(f, "revenue", "1").get(2025)?.includesOtherIncome).toBe(true);
+    });
+    expect(report.annual.at(-1)?.revenue).toBeCloseTo(1650000000);
+    expect(report.annual.at(-1)?.grossProfit).toBeUndefined();
+  });
+  it("does not count an old nine-month series as current coverage", () => {
+    const f = acmeFacts();
+    const sales = f.facts["us-gaap"].RevenueFromContractWithCustomerExcludingAssessedTax;
+    sales.units.USD = sales.units.USD.filter((p) => p.form === "10-K" || p.end < "2025-01-01");
+    const check = identityChecks("ACME", f, "1").find((x) => x.check.startsWith("Q1"));
+    expect(check?.status).toBe("n/a");
+    expect(check?.detail).toContain("2024-09-30");
+  });
+  it("does not treat different accessions as evidence of separately disclosed contract sales", () => {
+    const f = acmeFacts(),
+      t = f.facts["us-gaap"];
+    const p = t.RevenueFromContractWithCustomerExcludingAssessedTax.units.USD.find(
+      (x) => x.start === "2025-01-01" && x.end === "2025-12-31",
+    )!;
+    t.Revenues = { units: { USD: [{ ...p, accn: "0000000001-26-000099", val: p.val + 1 }] } };
+    expect(annualSeries(f, "revenue", "1").get(2025)).toBeUndefined();
+  });
+  it("preserves parent earnings and uses diluted common earnings for the EPS check", async () => {
+    const report = await changed((f) => {
+      const t = f.facts["us-gaap"];
+      const p = t.NetIncomeLoss.units.USD.find((x) => x.end === "2025-12-31")!;
+      t.ProfitLoss = { units: { USD: [{ ...p, val: 430000000 }] } };
+      t.NetIncomeLossAvailableToCommonStockholdersBasic = { units: { USD: [{ ...p, val: 365000000 }] } };
+      t.NetIncomeLossAvailableToCommonStockholdersDiluted = { units: { USD: [{ ...p }] } };
+      p.val = 396000000;
+      expect(identityChecks("ACME", f, "1").find((x) => x.check.includes("EPS"))?.status).toBe("pass");
+    });
+    expect(report.annual.at(-1)?.netIncome).toBe(396000000);
+  });
+  it("keeps parent equity distinct from consolidated equity for the balance sheet", async () => {
+    const report = await changed((f) => {
+      const t = f.facts["us-gaap"];
+      t.StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest = {
+        units: { USD: [{ ...t.StockholdersEquity.units.USD.at(-1)!, val: 1900000000 }] },
+      };
+    });
+    expect(report.annual.at(-1)).toMatchObject({ equity: 1800000000, totalLiabilities: 1100000000 });
+  });
+  it("withholds inferred liabilities when separately redeemable equity is present", async () => {
+    const report = await changed((f) => {
+      const t = f.facts["us-gaap"];
+      t.RedeemableNoncontrollingInterestEquityCarryingAmount = {
+        units: { USD: [{ ...t.StockholdersEquity.units.USD.at(-1)!, val: 900000 }] },
+      };
+    });
+    expect(report.annual.at(-1)?.totalLiabilities).toBeUndefined();
+  });
+  it("keeps quarterly-only issuers out of annual and valuation calculations", async () => {
+    const report = await changed((f) => {
+      const t = f.facts["us-gaap"];
+      for (const measure of Object.values(t))
+        for (const [u, rows] of Object.entries(measure.units))
+          measure.units[u] = rows.filter((p) => p.form === "10-Q");
+      t.LiabilitiesAndStockholdersEquity = structuredClone(t.Assets);
+      const checked = identityChecks("ACME", f, "1");
+      expect(checked.find((x) => x.check.startsWith("Assets"))?.status).toBe("pass");
+      expect(checked.find((x) => x.check.startsWith("Annual"))?.status).toBe("n/a");
+      expect(checked.some((x) => x.status === "untested")).toBe(false);
+      const noIncome = structuredClone(f);
+      delete noIncome.facts["us-gaap"].NetIncomeLoss;
+      expect(identityChecks("ACME", noIncome, "1").some((x) => x.status === "untested")).toBe(true);
+    });
+    expect(report.referenceOnly).toBe(true);
+    expect(report.annual).toHaveLength(0);
+    expect(report.valuation).toBeUndefined();
+    expect(report.warnings.join(" ")).toContain("2026-09-30");
+    expect(
+      report.facts.every(
+        (f) => f.source.end === "2026-09-30" && (!f.source.start || f.source.start === "2026-07-01"),
+      ),
+    ).toBe(true);
+    expect(importReport(JSON.parse(JSON.stringify(report))).referenceOnly).toBe(true);
   });
 });

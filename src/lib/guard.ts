@@ -1,24 +1,19 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
-import { shared, recall, remember, forget, reserve } from "./coordination";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { shared, sharedReady, recall, remember, forget, reserve } from "./coordination";
 
 export function configured() {
   return (
     process.env.FOOTNOTE_LIVE === "true" &&
     !!process.env.ACCESS_CODE?.trim() &&
     !!process.env.SEC_USER_AGENT?.match(/\S+@\S+\.\S+/) &&
-    (shared()
-      ? process.env.REDIS_REST_URL!.startsWith("https://")
-      : !process.env.REDIS_REST_URL &&
-        !process.env.REDIS_REST_TOKEN &&
-        process.env.FOOTNOTE_SINGLE_PROCESS === "true" &&
-        !process.env.VERCEL)
+    (shared() ? sharedReady() : process.env.FOOTNOTE_SINGLE_PROCESS === "true" && !process.env.VERCEL)
   );
 }
 export const sessionCookie = "footnote_session";
 export const ttl = 3600;
 const token = (req: Request) =>
   req.headers.get("cookie")?.match(/(?:^|;\s*)footnote_session=([a-f0-9]{64})(?:;|$)/)?.[1];
-const key = (id: string) => "footnote:session:" + id;
+const key = (id: string) => "footnote:session:" + createHash("sha256").update(id).digest("hex");
 export async function login(code: unknown) {
   const expected = Buffer.from(process.env.ACCESS_CODE ?? "");
   if (!configured() || typeof code !== "string" || code.length > 500) return;

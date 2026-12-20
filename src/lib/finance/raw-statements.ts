@@ -5,7 +5,13 @@ import type { Financials } from "./statements";
 
 // Preserve the reported currencies as text so an unsupported amount can
 // never flow into a USD calculation, even after an import.
-export function referenceOnly(file: CompanyFactsFile, ticker: string, cik: string, store: FactStore): Financials {
+export function referenceOnly(
+  file: CompanyFactsFile,
+  ticker: string,
+  cik: string,
+  store: FactStore,
+  quarterEnd?: string,
+): Financials {
   const units = new Set<string>();
   for (const [metric, concepts] of Object.entries(CONCEPTS)) {
     for (const concept of concepts) {
@@ -17,7 +23,8 @@ export function referenceOnly(file: CompanyFactsFile, ticker: string, cik: strin
             (p) =>
               Number.isFinite(p.val) &&
               /^(10-K|20-F|40-F|10-Q)(\/A)?$/.test(p.form) &&
-              (!p.start || daysBetween(p.start, p.end) >= 80),
+              (!p.start || daysBetween(p.start, p.end) >= 80) &&
+              (!quarterEnd || (p.end === quarterEnd && (!p.start || daysBetween(p.start, p.end) <= 100))),
           )
           .sort((a, b) => b.end.localeCompare(a.end) || b.filed.localeCompare(a.filed))[0];
         if (!latest) continue;
@@ -47,9 +54,13 @@ export function referenceOnly(file: CompanyFactsFile, ticker: string, cik: strin
   return {
     referenceOnly: true,
     warnings: [
-      "Original statement references only. Current reporting units (" +
-        [...units].join(", ") +
-        ") do not support a comparable USD report. No currency conversion or valuation was applied.",
+      quarterEnd
+        ? "Interim statement references for the quarter ended " +
+          quarterEnd +
+          ". No annual filing under this CIK. Annual comparisons, multiples and valuation are unavailable."
+        : "Original statement references only. Current reporting units (" +
+          [...units].join(", ") +
+          ") do not support a comparable USD report. No currency conversion or valuation was applied.",
     ],
     annual: [],
     quarterRows: [],

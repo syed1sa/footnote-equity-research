@@ -125,3 +125,56 @@ it("requires a complete monetary limit and stops a model request above it before
   );
   expect(transport).not.toHaveBeenCalled();
 });
+
+it("requires one complete shared backend and fails closed on malformed API responses", async () => {
+  vi.stubEnv("FOOTNOTE_LIVE", "true");
+  vi.stubEnv("ACCESS_CODE", "fixture");
+  vi.stubEnv("SEC_USER_AGENT", "test@example.invalid");
+  vi.stubEnv("FOOTNOTE_SINGLE_PROCESS", "true");
+  vi.stubEnv("REDIS_REST_URL", "");
+  vi.stubEnv("REDIS_REST_TOKEN", "");
+  vi.stubEnv("FOOTNOTE_SUPABASE_KEY", "test-key");
+  vi.stubEnv("FOOTNOTE_SUPABASE_URL", "https://db.supabase.co");
+  vi.stubEnv("FOOTNOTE_COORDINATOR_TOKEN", "");
+  expect(configured()).toBe(false);
+  vi.stubEnv("FOOTNOTE_COORDINATOR_TOKEN", "test-token");
+  expect(configured()).toBe(true);
+  vi.stubEnv("REDIS_REST_TOKEN", "other");
+  expect(configured()).toBe(false);
+  vi.stubEnv("REDIS_REST_TOKEN", "");
+  vi.stubEnv("FOOTNOTE_SUPABASE_URL", "http://db.supabase.co");
+  expect(configured()).toBe(false);
+  vi.stubEnv("FOOTNOTE_SUPABASE_URL", "https://db.supabase.co");
+  vi.stubGlobal("fetch", async () => Response.json({ value: "true" }));
+  expect((await checkAccess(new Request("https://app.invalid/api/research")))?.status).toBe(503);
+});
+it("sends fixed Postgres operations and token headers to the configured backend", async () => {
+  vi.stubEnv("REDIS_REST_URL", "");
+  vi.stubEnv("REDIS_REST_TOKEN", "");
+  vi.stubEnv("FOOTNOTE_SUPABASE_KEY", "test-key");
+  vi.stubEnv("FOOTNOTE_SUPABASE_URL", "https://db.supabase.co");
+  vi.stubEnv("FOOTNOTE_COORDINATOR_TOKEN", "test-token");
+  const requests: Record<string, unknown>[] = [];
+  vi.stubGlobal("fetch", async (input: string, init: RequestInit) => {
+    expect(input).toBe("https://db.supabase.co/rest/v1/rpc/footnote_coordinate");
+    expect(init.redirect).toBe("error");
+    expect(new Headers(init.headers).get("x-footnote-token")).toBe("test-token");
+    const body = JSON.parse(String(init.body));
+    requests.push(body);
+    return Response.json({ value: body.op === "read" ? "data" : body.op !== "reserve" });
+  });
+  const { remember, recall, forget, acquire, release, reserve } = await import("@/lib/coordination");
+  await remember("footnote:test", "data", 500);
+  expect(await recall("footnote:test")).toBe("data");
+  await forget("footnote:test");
+  expect(await acquire("footnote:lock", "owner", 1000)).toBe(true);
+  await release("footnote:lock", "owner");
+  expect(await reserve("test", 5, 999, 2)).toBe(false);
+  expect(requests.map((r) => r.op)).toEqual(["write", "read", "delete", "acquire", "release", "reserve"]);
+  expect(requests.at(-1)).toMatchObject({
+    bucket: "footnote:limit:test",
+    amount: 2,
+    lifetime: 999,
+    ceiling_value: 5,
+  });
+});
