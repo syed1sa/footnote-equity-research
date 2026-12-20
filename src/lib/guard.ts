@@ -70,3 +70,28 @@ export async function checkAccess(req: Request, kind: "demo" | "search" | "sessi
     return Response.json({ error: "Live access is temporarily unavailable." }, { status: 503 });
   }
 }
+
+// This credential can invoke the fixed accounting panel only. It cannot
+// create a session, select an issuer or request a research report.
+export async function checkEvaluationAccess(req: Request) {
+  if (!req.headers.has("authorization")) return checkAccess(req);
+  if (!sameOrigin(req)) return Response.json({ error: "Open Footnote directly." }, { status: 403 });
+  const expected = process.env.FOOTNOTE_CHECKS_HASH ?? "";
+  const supplied = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.get("authorization") ?? "")?.[1];
+  if (
+    !configured() ||
+    !sharedReady() ||
+    !supplied ||
+    !/^[a-f0-9]{64}$/.test(expected) ||
+    !timingSafeEqual(createHash("sha256").update(supplied).digest(), Buffer.from(expected, "hex"))
+  ) {
+    return Response.json({ error: "Invalid checks credential." }, { status: 401 });
+  }
+  try {
+    if (!(await reserve("scheduled-evaluations", 4, 3600000)))
+      return Response.json({ error: "Check limit reached." }, { status: 429 });
+    return null;
+  } catch {
+    return Response.json({ error: "Checks temporarily unavailable." }, { status: 503 });
+  }
+}

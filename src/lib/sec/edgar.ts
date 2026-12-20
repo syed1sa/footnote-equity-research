@@ -54,10 +54,13 @@ export function parseTickerFile(file: TickerExchangeFile): TickerEntry[] {
 let cachedFile: TickerExchangeFile | undefined;
 let cachedEntries: TickerEntry[] = [];
 export async function loadTickers(): Promise<TickerEntry[]> {
-  const file = await fetchCached<TickerExchangeFile>("https://www.sec.gov/files/company_tickers_exchange.json", {
-    headers: secHeaders(),
-    revalidate: 0,
-  });
+  const file = await fetchCached<TickerExchangeFile>(
+    "https://www.sec.gov/files/company_tickers_exchange.json",
+    {
+      headers: secHeaders(),
+      revalidate: 0,
+    },
+  );
   if (file !== cachedFile) {
     cachedEntries = parseTickerFile(file);
     cachedFile = file;
@@ -172,6 +175,7 @@ export interface CompanyFactsFile {
 }
 
 export interface XbrlPoint {
+  sourceCik?: string;
   start?: string;
   end: string;
   val: number;

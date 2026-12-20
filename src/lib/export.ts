@@ -1,4 +1,5 @@
-import { dcfPerShare } from "./finance/valuation";
+import { modelBasis, modelNames, EQUITY_RATES } from "./finance/equity";
+import { scenarioValue, dcfPerShare } from "./finance/valuation";
 import { formatFactValue } from "./facts";
 import type { ResearchReport } from "./types";
 
@@ -15,6 +16,34 @@ export function provenance(r: ResearchReport) {
 export function scenarioSummary(r: ResearchReport) {
   const v = r.valuation,
     a = r.scenario;
+  const eq = r.equityModel;
+  if (eq) {
+    const label = modelNames[eq.kind] + " · FY" + eq.fy + " · " + modelBasis[eq.kind];
+    if (eq.kind === "book")
+      return (
+        label +
+        " Multiple " +
+        (r.bookMultiple ?? 1).toFixed(3) +
+        "× · " +
+        (eq.base * (r.bookMultiple ?? 1)).toFixed(2) +
+        " USD per share."
+      );
+    const scenario = a ?? { ...EQUITY_RATES, growth: eq.impliedGrowth ?? 0 };
+    return (
+      label +
+      " " +
+      scenario.years +
+      " years · growth " +
+      (100 * scenario.growth).toFixed(2) +
+      "% · cost of equity " +
+      (scenario.discountRate * 100).toFixed(2) +
+      "% · terminal " +
+      (scenario.terminalGrowth * 100).toFixed(2) +
+      "% · " +
+      (scenarioValue(eq, scenario)?.toFixed(2) ?? "unavailable") +
+      " USD per share."
+    );
+  }
   if (!v || !a) return "";
   const value = dcfPerShare(v.fcf, v.netCash, v.shares, a);
   return `Scenario · ${value === undefined ? "unavailable" : value.toFixed(2) + " USD per share"} · firm cash flow ${v.fcf} USD · net cash ${v.netCash} USD · ${v.shares} shares · growth ${a.growth * 100}% · WACC ${a.discountRate * 100}% · terminal ${a.terminalGrowth * 100}% · ${a.years} years.${v.balanceDate ? " Balance " + v.balanceDate : ""}`;
@@ -59,6 +88,7 @@ export function toMarkdown(r: ResearchReport): string {
   }
   lines.push("---", "", "### Sources", "");
   if (r.referenceOnly) for (const f of r.facts) num(f.id);
+  if (r.equityModel) for (const id of Object.values(r.equityModel.factIds)) num(id);
   if (r.valuation) for (const id of Object.values(r.valuation.factIds)) if (id) num(id);
   for (const id of order) for (const child of facts.get(id)?.source.inputs ?? []) num(child);
   order.forEach((id, i) => {
@@ -76,7 +106,8 @@ export function toMarkdown(r: ResearchReport): string {
     } else if (n) line = `${n.publisher}, "${n.title}", ${n.published.slice(0, 10)}. ${n.url}`;
     else if (fl) line = `SEC ${fl.form} filed ${fl.filed}. ${fl.url}`;
     else line = id;
-    if (f?.source.series) line += " Daily closes " + f.source.series.map((p) => p.date + "=" + p.close).join(", ");
+    if (f?.source.series)
+      line += " Daily closes " + f.source.series.map((p) => p.date + "=" + p.close).join(", ");
     if (f?.source.end) line += " Period " + (f.source.start ? f.source.start + " to " : "") + f.source.end;
     lines.push(`[^${i + 1}]: ${line}`);
   });

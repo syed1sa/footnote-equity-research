@@ -73,7 +73,12 @@ export function dcf(fcf0: number, a: DcfAssumptions): DcfResult | undefined {
 }
 
 /** Value per share implied by a DCF: (enterprise value + net cash) / shares. */
-export function dcfPerShare(fcf0: number, netCash: number, shares: number, a: DcfAssumptions): number | undefined {
+export function dcfPerShare(
+  fcf0: number,
+  netCash: number,
+  shares: number,
+  a: DcfAssumptions,
+): number | undefined {
   const r = dcf(fcf0, a);
   if (!r || !isNum(shares) || shares <= 0) return undefined;
   return (r.enterpriseValue + netCash) / shares;
@@ -156,7 +161,8 @@ export function computeValuation(
   const facts: Record<string, Fact | undefined> = {};
   const cur = fin.annual[fin.annual.length - 1];
   const mc = market.marketCap;
-  if (!cur || !mc || typeof mc.value !== "number") return { facts };
+  if (fin.security === "bank" || fin.security === "insurance" || !cur || !mc || typeof mc.value !== "number")
+    return { facts };
   const p = `FY${cur.fy}`;
   const get = (id?: string) => (id ? store.get(id) : undefined);
   const b = fin.latestBalance;
@@ -169,18 +175,22 @@ export function computeValuation(
     !b ||
     !b.cash ||
     !b.longTermDebt ||
-    !b.currentDebt ||
-    !b.shortBorrowings ||
-    [b.cash, b.longTermDebt, b.currentDebt, b.shortBorrowings].some((f) => !isNum(f.value) || f.value < 0)
+    (!b.presentedCurrent && (!b.currentDebt || !b.shortBorrowings)) ||
+    [
+      b.cash,
+      b.longTermDebt,
+      ...(b.presentedCurrent ? [b.presentedCurrent] : [b.currentDebt, b.shortBorrowings]),
+    ].some((f) => !f || f.source.end !== b.end || !isNum(f.value) || f.value < 0)
   ) {
     return stop(
-      "Enterprise value and DCF unavailable. Cash, noncurrent debt, current maturities and short borrowings must be reported for the same date.",
+      "Enterprise value and firm DCF unavailable. Cash, noncurrent debt, current maturities and short borrowings must be reported for the same date.",
     );
   }
   const cash = Number(b.cash.value);
-  const debt = Number(b.longTermDebt.value) + Number(b.currentDebt.value) + Number(b.shortBorrowings.value);
+  const terms = b.presentedCurrent ? [b.presentedCurrent] : [b.currentDebt!, b.shortBorrowings!];
+  const debt = terms.reduce((s, f) => s + Number(f.value), Number(b.longTermDebt.value));
   const bridge = "Balance at " + b.end;
-  if (b.shortBorrowings.source.concept?.endsWith(":CommercialPaper"))
+  if (b.shortBorrowings?.source.concept?.endsWith(":CommercialPaper"))
     fin.warnings.push(
       "Short borrowing coverage is limited to commercial paper. Other short-term claims may be missing.",
     );
@@ -189,8 +199,10 @@ export function computeValuation(
     "Debt in bridge",
     debt,
     "USD",
-    "Noncurrent term debt + current maturities + short borrowings",
-    [b.longTermDebt, b.currentDebt, b.shortBorrowings],
+    b.presentedCurrent
+      ? "Noncurrent debt + separately presented current borrowings"
+      : "Noncurrent term debt + current maturities + short borrowings",
+    [b.longTermDebt, ...terms],
     bridge,
   )!;
   facts.netCash = store.addComputed(
@@ -232,7 +244,7 @@ export function computeValuation(
     !get(cur.factIds.operatingCashFlow)?.source.concept?.startsWith("us-gaap:")
   ) {
     return stop(
-      "DCF withheld. The US GAAP cash flow proxy needs operating cash flow, capex and cash interest paid.",
+      "Firm DCF withheld. The US GAAP cash flow proxy needs operating cash flow, capex and cash interest paid.",
     );
   }
   // A scenario assumption, not a claim about the issuer's actual tax shield.
@@ -310,11 +322,15 @@ export function computeValuation(
     },
   };
 }
-export function scenarioGrid(v: ValuationInputs, a: DcfAssumptions) {
+export type DiscountModel = ValuationInputs | import("./equity").EquityModel;
+export function scenarioValue(v: DiscountModel, a: DcfAssumptions) {
+  return "kind" in v ? dcf(v.base, a)?.enterpriseValue : dcfPerShare(v.fcf, v.netCash, v.shares, a);
+}
+export function scenarioGrid(v: DiscountModel, a: DcfAssumptions) {
   return [-2, -1, 0, 1, 2].map((i) =>
     [-2, -1, 0, 1, 2].map((j) => {
       const assumptions = { ...a, discountRate: a.discountRate + i * 0.005, growth: a.growth + j * 0.01 };
-      return { ...assumptions, value: dcfPerShare(v.fcf, v.netCash, v.shares, assumptions) };
+      return { ...assumptions, value: scenarioValue(v, assumptions) };
     }),
   );
 }

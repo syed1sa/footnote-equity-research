@@ -13,6 +13,7 @@ export const CONCEPTS = {
     "us-gaap:RevenueFromContractWithCustomerIncludingAssessedTax",
     "us-gaap:SalesRevenueNet",
     "ifrs-full:Revenue",
+    "ifrs-full:RevenueFromContractsWithCustomers",
   ],
   costOfRevenue: [
     "us-gaap:CostOfRevenue",
@@ -27,6 +28,7 @@ export const CONCEPTS = {
     "ifrs-full:ProfitLossAttributableToOwnersOfParent",
     "ifrs-full:ProfitLoss",
   ],
+  dividendPerShare: ["us-gaap:CommonStockDividendsPerShareDeclared"],
   dilutedIncome: ["us-gaap:NetIncomeLossAvailableToCommonStockholdersDiluted"],
   epsDiluted: ["us-gaap:EarningsPerShareDiluted", "ifrs-full:DilutedEarningsLossPerShare"],
   operatingCashFlow: [
@@ -119,7 +121,7 @@ function pointsFor(
 }
 
 function unitsFor(item: LineItem): string[] {
-  if (item === "epsDiluted") return ["USD/shares"];
+  if (item === "epsDiluted" || item === "dividendPerShare") return ["USD/shares"];
   if (item === "dilutedShares") return ["shares"];
   return ["USD"];
 }
@@ -149,8 +151,7 @@ export function issuerCalendar(facts: CompanyFactsFile) {
 function choose(item: LineItem, group: Observation[], warnings: string[]) {
   // Totals may supersede historical aliases. Component amounts and
   // differently scoped earnings are not interchangeable with totals.
-  const rank = (o: Observation) =>
-    /GoodsNet|ContinuingOperations|AttributableToOwners/.test(o.concept) ? 1 : 0;
+  const rank = (o: Observation) => (/GoodsNet|ContinuingOperations/.test(o.concept) ? 1 : 0);
   // When total revenue and contract sales are separately tagged in
   // the same filing, the latter may exclude membership or other income.
   const separateSales = group.filter(
@@ -167,6 +168,20 @@ function choose(item: LineItem, group: Observation[], warnings: string[]) {
       ),
   );
   const prefer = group
+    .filter(
+      (o) =>
+        !(
+          item === "interestPaid" &&
+          o.concept === "us-gaap:InterestPaidNet" &&
+          group.some(
+            (p) =>
+              p.concept === "us-gaap:InterestPaid" &&
+              p.accession === o.accession &&
+              p.start === o.start &&
+              p.end === o.end,
+          )
+        ),
+    )
     .filter((o) => !separateSales.includes(o))
     .filter(
       (o) =>
@@ -222,7 +237,7 @@ function toObservation(
     form: p.form,
     accession: p.accn,
     filed: p.filed,
-    url: filingIndexUrl(cik, p.accn),
+    url: filingIndexUrl(p.sourceCik ?? cik, p.accn),
     unit,
   };
 }

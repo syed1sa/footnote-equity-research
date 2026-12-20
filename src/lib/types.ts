@@ -210,11 +210,14 @@ export interface ResearchReport {
   durationMs: number;
   /** Inputs for the interactive DCF panel (missing without prices or free cash flow). */
   valuation?: import("./finance/valuation").ValuationInputs;
+  equityModel?: import("./finance/equity").EquityModel;
+  bookMultiple?: number;
   /** Piotroski tests and accruals for the latest year. */
   quality?: import("./finance/quality").QualityResult;
 }
 
-export type AgentId = "resolver" | "filings" | "financials" | "market" | "news" | "peers" | "writer" | "checker";
+export type AgentId =
+  "resolver" | "filings" | "financials" | "market" | "news" | "peers" | "writer" | "checker";
 
 export type PipelineEvent =
   | {

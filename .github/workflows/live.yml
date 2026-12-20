@@ -10,7 +10,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   statements:
-    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -19,13 +20,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm run eval:live
+      - run: node scripts/check-deployment.mjs
         env:
-          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
-          REDIS_REST_URL: ${{ secrets.REDIS_REST_URL }}
-          REDIS_REST_TOKEN: ${{ secrets.REDIS_REST_TOKEN }}
+          FOOTNOTE_CHECKS_TOKEN: ${{ secrets.FOOTNOTE_CHECKS_TOKEN }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

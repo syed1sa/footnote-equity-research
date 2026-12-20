@@ -14,6 +14,12 @@ export async function POST(req: Request) {
   if (gate) return gate;
   if (!demo && !/^[A-Za-z0-9.-]{1,12}$/.test(query))
     return Response.json({ error: "Select an exact ticker." }, { status: 400 });
+  const free =
+    !demo &&
+    payload?.ai === true &&
+    process.env.FOOTNOTE_FREE_AI === "true" &&
+    process.env.VERCEL_ENV === "production";
+  const oidc = free ? req.headers.get("x-vercel-oidc-token") || process.env.VERCEL_OIDC_TOKEN : undefined;
   const id = crypto.randomUUID(),
     controller = new AbortController();
   const signal = AbortSignal.any([req.signal, controller.signal, AbortSignal.timeout(245000)]);
@@ -34,7 +40,7 @@ export async function POST(req: Request) {
         () => send({ type: "error", message: "The run was interrupted or timed out. Try again." }),
         { once: true },
       );
-      void runs.run({ signal, id }, async () => {
+      void runs.run({ signal, id, oidc }, async () => {
         try {
           if (demo)
             await runResearch("ACME", send, {
@@ -42,7 +48,11 @@ export async function POST(req: Request) {
               peerTickers: DEMO_PEERS,
               useLlm: false,
             });
-          else await runResearch(query, send);
+          else
+            await runResearch(query, send, {
+              useLlm: process.env.FOOTNOTE_FREE_AI === "true" ? Boolean(oidc) : undefined,
+              requestedAI: free,
+            });
         } catch (e) {
           send({
             type: "error",

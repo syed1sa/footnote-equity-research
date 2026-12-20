@@ -74,7 +74,10 @@ export function parseYahooChart(body: unknown): PricePoint[] {
     chart?: {
       result?: {
         timestamp?: number[];
-        indicators?: { quote?: { close?: (number | null)[] }[]; adjclose?: { adjclose?: (number | null)[] }[] };
+        indicators?: {
+          quote?: { close?: (number | null)[] }[];
+          adjclose?: { adjclose?: (number | null)[] }[];
+        };
       }[];
     };
   };
@@ -154,7 +157,9 @@ export async function loadPrices(ticker: string): Promise<PriceResult | undefine
     }
   }
 
-  const stooqKey = process.env.STOOQ_API_KEY ? `&apikey=${encodeURIComponent(process.env.STOOQ_API_KEY)}` : "";
+  const stooqKey = process.env.STOOQ_API_KEY
+    ? `&apikey=${encodeURIComponent(process.env.STOOQ_API_KEY)}`
+    : "";
   const stooqSymbol = `${t.toLowerCase().replace(".", "-")}.us`;
   const tryStooq = async () => {
     const stooq = `https://stooq.com/q/d/l/?s=${encodeURIComponent(stooqSymbol)}&i=d&d1=${isoDaysAgo(800).replace(/-/g, "")}${stooqKey}`;
@@ -192,14 +197,17 @@ export async function loadPrices(ticker: string): Promise<PriceResult | undefine
   try {
     const body = await fetchCached<{
       chart?: {
-        result?: { meta?: { currency?: string }; events?: { splits?: Record<string, { date: number }> } }[];
+        result?: { meta?: QuoteMeta; events?: { splits?: Record<string, { date: number }> } }[];
       };
     }>(yahoo, {
       revalidate: 3600,
-      headers: { "User-Agent": "Mozilla/5.0 (compatible; Footnote research app)", Accept: "application/json" },
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; Footnote research app)",
+        Accept: "application/json",
+      },
     });
-    const points = parseYahooChart(body);
     const result = body.chart?.result?.[0];
+    const points = completedDays(parseYahooChart(body), result?.meta);
     if (errors.length)
       console.info("quote fallback", {
         from: errors.map((msg) => msg.split(/[: ]/)[0]),
@@ -229,6 +237,65 @@ export async function loadPrices(ticker: string): Promise<PriceResult | undefine
   }
 
   if (errors.length)
-    console.warn("quotes unavailable or unconfirmed", { providers: errors.map((msg) => msg.split(/[: ]/)[0]) });
+    console.warn("quotes unavailable or unconfirmed", {
+      providers: errors.map((msg) => msg.split(/[: ]/)[0]),
+    });
   return unconfirmed;
+}
+
+type QuoteMeta = {
+  symbol?: string;
+  currency?: string;
+  regularMarketPrice?: number;
+  regularMarketTime?: number;
+  currentTradingPeriod?: { regular?: { start: number; end: number } };
+};
+export function parseSession(meta: QuoteMeta | undefined, symbol: string, now = Date.now()) {
+  const ts = meta?.regularMarketTime,
+    price = meta?.regularMarketPrice;
+  if (
+    !meta ||
+    meta.currency !== "USD" ||
+    meta.symbol !== symbol ||
+    !ts ||
+    !Number.isSafeInteger(ts) ||
+    !price ||
+    !(price > 0) ||
+    !Number.isFinite(price) ||
+    ts * 1000 > now + 60000 ||
+    now - ts * 1000 > 7 * 86400000
+  )
+    return;
+  return {
+    price,
+    time: new Date(ts * 1000).toISOString(),
+    url: "https://finance.yahoo.com/quote/" + symbol + "/",
+  };
+}
+export async function loadSession(ticker: string) {
+  const symbol = ticker.replace(".", "-");
+  const result = await fetchCached<{ chart?: { result?: { meta?: QuoteMeta }[] } }>(
+    "https://query1.finance.yahoo.com/v8/finance/chart/" +
+      encodeURIComponent(symbol) +
+      "?range=1d&interval=5m",
+    {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; Footnote research app)",
+        Accept: "application/json",
+      },
+      timeoutMs: 8000,
+      revalidate: 60,
+    },
+  );
+  return parseSession(result.chart?.result?.[0]?.meta, symbol);
+}
+// A daily chart may already contain a partly traded bar. Discard it until
+// the exchange's regular session has closed and its final quote arrived.
+export function completedDays(points: PricePoint[], meta?: QuoteMeta, now = Date.now()) {
+  const regular = meta?.currentTradingPeriod?.regular;
+  if (!regular?.end || !Number.isFinite(regular.end) || regular.end <= 0) return points;
+  const date = new Date(regular.end * 1000).toISOString().slice(0, 10);
+  if (now < regular.end * 1000 || !meta?.regularMarketTime || meta.regularMarketTime < regular.end)
+    return points.filter((p) => p.date < date);
+  return points;
 }

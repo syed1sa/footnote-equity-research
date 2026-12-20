@@ -13,18 +13,22 @@ export default function Home() {
             Follow the numbers back to the filing.
           </h1>
           <p className="my-6 max-w-xl text-lg leading-relaxed text-ink-700">
-            Compare reported results, inspect a calculation and see what data is missing. Start with a fictional
-            company or reopen a saved report.
+            Compare reported results, inspect a calculation and see what data is missing. Start with a
+            fictional company or reopen a saved report.
           </p>
           {live ? (
             <>
-              <SearchBox />
+              <SearchBox
+                allowAI={process.env.FOOTNOTE_FREE_AI === "true" && process.env.VERCEL_ENV === "production"}
+              />
               <p className="mt-2 text-sm text-ink-700">
                 Private live search · USD statements · access code required
               </p>
             </>
           ) : (
-            <p className="mb-4 text-sm text-ink-700">Demo mode · live search is disabled on this installation.</p>
+            <p className="mb-4 text-sm text-ink-700">
+              Demo mode · live search is disabled on this installation.
+            </p>
           )}
           <div className="mt-5 flex flex-wrap gap-2">
             <Link href="/demo" className="btn primary">

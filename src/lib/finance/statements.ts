@@ -31,6 +31,7 @@ const LABELS: Record<LineItem, string> = {
   totalLiabilities: "Total liabilities",
   equity: "Shareholders' equity",
   consolidatedEquity: "Equity including noncontrolling interests",
+  dividendPerShare: "Common dividend declared per share",
   dilutedIncome: "Net income available to diluted common shares",
   liabilitiesAndEquity: "Total liabilities and equity",
   currentAssets: "Current assets",
@@ -131,10 +132,15 @@ export interface Financials {
     longTermDebt?: Fact;
     currentDebt?: Fact;
     shortBorrowings?: Fact;
+    presentedCurrent?: Fact;
   };
   quarters: { revenue: QuarterObs[]; netIncome: QuarterObs[] };
   ttm: { revenue?: Fact; netIncome?: Fact };
   sharesOutstanding?: Fact;
+  security?: "bank" | "insurance" | "equivalent" | "ads";
+  adsPriceEligible?: boolean;
+  financingInterest?: Fact;
+  dividend?: Fact;
   ratios: Record<string, Fact | undefined>;
   /** The last eight quarters as cited rows (subject company only). */
   quarterRows: QuarterRow[];

@@ -85,7 +85,15 @@ export function computeMarketFacts(
       formula: string,
       unit: "USD/share" | "percent" = "percent",
     ) =>
-      store.addComputed(t + ".price." + name, label, value, unit, formula + " · " + basis, [seriesFact], period);
+      store.addComputed(
+        t + ".price." + name,
+        label,
+        value,
+        unit,
+        formula + " · " + basis,
+        [seriesFact],
+        period,
+      );
     m.high52 = metric("high52", "52-week high (close)", hl.high, "Maximum daily close", "USD/share");
     m.low52 = metric("low52", "52-week low (close)", hl.low, "Minimum daily close", "USD/share");
     m.return1y = metric("return1y", "One-year return", periodReturn(series), "Last / first close − 1");
@@ -118,7 +126,8 @@ export function computeMarketFacts(
     !shares ||
     !isNum(shares.value) ||
     !shareDate ||
-    daysBetween(shareDate, last.date) > 150 ||
+    (fin.security !== "ads" && daysBetween(shareDate, last.date) > 150) ||
+    shares.value <= 0 ||
     shareDate > last.date ||
     splits.some((d) => d > shareDate) ||
     pts.some((p, i) => i > 0 && p.date > shareDate && Math.abs(p.close / pts[i - 1].close - 1) > 0.45)
@@ -127,24 +136,31 @@ export function computeMarketFacts(
       "Share count missing, ambiguous, stale or affected by a possible split. Per-share valuation withheld.",
     );
   if (
-    (profile.tickers?.length ?? 0) > 1 ||
+    (!fin.security && (profile.tickers?.length ?? 0) > 1) ||
     (profile.tickers?.length && !profile.tickers.includes(profile.ticker)) ||
-    /\b(?:ADR|ADS|depositary|depository|class [a-z])\b/i.test(profile.name) ||
-    profile.filings.some((f) => /^(20-F|40-F)$/.test(f.form)) ||
+    (!fin.security && /\b(?:ADR|ADS|depositary|depository|class [a-z])\b/i.test(profile.name)) ||
+    (fin.security !== "ads" && profile.filings.some((f) => /^(20-F|40-F)$/.test(f.form))) ||
     !profile.sic ||
-    /^6/.test(profile.sic) ||
+    (/^6/.test(profile.sic) && fin.security !== "bank" && fin.security !== "insurance") ||
     !["nasdaq", "nyse", "nyse american"].includes(profile.exchange?.toLowerCase() ?? "")
   )
     return warn("Unsupported sector, listing, share class or reporting basis. Statement data only.");
+  if (fin.security === "ads") {
+    fin.adsPriceEligible = shareDate === cur.periodEnd;
+    return m;
+  }
   m.marketCap = store.addComputed(
     t + ".marketCap",
     "Market capitalisation",
     last.close * shares.value,
     "USD",
-    "USD close × cover-page shares",
+    fin.security === "equivalent" || fin.security === "insurance"
+      ? "USD close × economically equivalent shares"
+      : "USD close × cover-page shares",
     [m.lastClose, shares],
     "on " + last.date,
   );
+  if (fin.security === "bank" || fin.security === "insurance") return m;
   const earnings = fin.ttm.netIncome ?? store.get(cur.factIds.netIncome ?? "");
   const sales = fin.ttm.revenue ?? store.get(cur.factIds.revenue ?? "");
   const mc = m.marketCap!.value as number;

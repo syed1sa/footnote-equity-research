@@ -1,13 +1,13 @@
 import { runs } from "@/lib/runtime";
 import { runLiveChecks } from "@/lib/evals/live";
-import { checkAccess } from "@/lib/guard";
+import { checkEvaluationAccess } from "@/lib/guard";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
 export async function POST(req: Request) {
-  const gate = await checkAccess(req);
+  const gate = await checkEvaluationAccess(req);
   if (gate) return gate;
   try {
     return Response.json(

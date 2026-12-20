@@ -8,7 +8,7 @@ export default function Method() {
       {[
         [
           "Coverage",
-          "Live mode uses SEC Company Facts and submission metadata. These structured tags can omit company-specific disclosures. Related filings are references. The app does not read complete documents or management commentary. Fictional data has no external filing links.",
+          "Live reports use SEC Company Facts, submissions and selected inline XBRL from filed documents. Disclosures outside supported tags may be omitted. ExxonMobil’s pre-reorganisation periods retain their original SEC identifier. TSMC uses its 20-F dollar presentation. Class conversions rely on the security rights disclosed in the applicable filing.",
         ],
         [
           "Reporting periods",
@@ -16,7 +16,7 @@ export default function Method() {
         ],
         [
           "Prices and peers",
-          "The closing quote is distinct from the adjusted history. One-year statistics need at least 200 observations spanning at least 358 days without a gap over ten days. Peer multiples compare similar trailing or annual bases. Check the dates and sample sizes before drawing conclusions.",
+          "The latest session quote is timestamped and may be delayed. Scenarios use completed daily closes. Share classes with verified distribution rights are converted to equivalent units. The price of one class may differ from another. One-year statistics need at least 200 observations spanning at least 358 days without a gap over ten days. Peer multiples compare similar trailing or annual bases. Check the dates and sample sizes before drawing conclusions.",
         ],
         [
           "Quality checklist",
@@ -24,7 +24,11 @@ export default function Method() {
         ],
         [
           "Enterprise value and scenarios",
-          "The indicative bridge uses market value, noncurrent debt, current maturities, short borrowing and cash. Other claims and investments are excluded. The firm cash flow proxy adds back cash interest after an assumed 25% tax shield to operating cash flow less capex. The discount rate is an assumed cost of capital. These are illustrative inputs, not an issuer-specific forecast.",
+          "The indicative bridge uses market value, noncurrent debt, current maturities, short borrowing and cash. Other claims and investments are excluded. The firm cash flow proxy adds back cash interest after an assumed 25% tax shield to operating cash flow less capex. The discount rate is an assumed cost of capital. These scenarios depend on the assumptions selected. When only one current debt line is presented, the app checks the complete current liability subtotal before using it. Obligations within other balances can remain outside the calculation.",
+        ],
+        [
+          "Equity valuation",
+          "Where a firm DCF lacks a cash-interest disclosure or debt breakdown, an equity scenario discounts operating cash flow less capital spending per share. It assumes flat net borrowing and makes no net cash adjustment. Interest reported in financing activities is deducted separately for TSMC. Bank dividends and insurer book value use separate scenarios. Growth implied by a market price is a break-even calculation.",
         ],
         [
           "Research notes",

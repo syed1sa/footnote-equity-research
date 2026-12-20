@@ -1,0 +1,336 @@
+import type { CompanyFactsFile, XbrlPoint } from "./edgar";
+import { filingIndexUrl } from "./edgar";
+import { interimEnd, annualSeries, CONCEPTS } from "./xbrl";
+import { readInline, reported, type InlineNumber, type loadInline } from "./inline";
+import type { FactStore } from "../facts";
+import type { Financials } from "../finance/statements";
+import type { CompanyProfile, FilingRef, PeerRow } from "../types";
+
+// ExxonMobil's July 2026 holding-company reorganisation was one for one.
+// Only link filings preceding the succession, retaining their original CIK.
+// https://www.sec.gov/Archives/edgar/data/34088/000119312526291986/d70995d8k.htm
+export async function withPredecessor(
+  ticker: string,
+  file: CompanyFactsFile,
+  load: (cik: string) => Promise<CompanyFactsFile>,
+) {
+  if (ticker !== "XOM" || +file.cik !== 2115436 || !interimEnd(file)) return file;
+  const old = await load("0000034088").catch(() => undefined);
+  if (!old || +old.cik !== 34088 || !/^exxon mobil/i.test(old.entityName) || !/^exxon/i.test(file.entityName))
+    return file;
+  const tags = { ...file.facts["us-gaap"] };
+  const selected = new Set([
+    ...Object.values(CONCEPTS)
+      .flat()
+      .map((k) => k.split(":")[1]),
+    "TemporaryEquityCarryingAmount",
+    "RedeemableNoncontrollingInterestEquityCarryingAmount",
+    "CostsAndExpenses",
+    "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+    "WeightedAverageNumberOfSharesOutstandingBasic",
+    "EarningsPerShareBasic",
+  ]);
+  for (const [name, item] of Object.entries(old.facts["us-gaap"] ?? {})) {
+    if (!selected.has(name)) continue;
+    const units = { ...tags[name]?.units };
+    for (const [unit, points] of Object.entries(item.units)) {
+      const prior = points
+        .filter(
+          (p) =>
+            p.end >= "2019-01-01" &&
+            p.end < "2026-07-01" &&
+            p.filed < "2026-07-01" &&
+            /^10-[KQ](\/A)?$/.test(p.form),
+        )
+        .map((p) => ({ ...p, sourceCik: "0000034088" }));
+      if (prior.length) units[unit] = [...prior, ...(units[unit] ?? [])];
+    }
+    tags[name] = { ...item, units };
+  }
+  const merged = { ...file, facts: { ...file.facts, "us-gaap": tags } };
+  return annualSeries(merged, "revenue", String(file.cik)).has(2025) ? merged : file;
+}
+
+const cover = "dei:EntityCommonStockSharesOutstanding";
+const interest = "ifrs-full:InterestPaidClassifiedAsFinancingActivities";
+const concepts = new Set([
+  cover,
+  interest,
+  "jnj:AccruedRebatesReturnsAndPromotions",
+  ...Object.values(CONCEPTS)
+    .flat()
+    .filter((c) => c.startsWith("ifrs-full:")),
+]);
+export type Support = { filing: FilingRef; rows: InlineNumber[] };
+export async function supplement(profile: CompanyProfile, load?: typeof loadInline) {
+  if (!load || ![1652044, 1326801, 1067983, 1046179, 313838, 200406].includes(+profile.cik)) return;
+  const filing = profile.filings.find((f) => ["10-Q", "10-K", "20-F"].includes(f.form));
+  if (!filing?.reportDate) return;
+  const html = await load(profile, filing);
+  return { filing, rows: readInline(html, profile.cik, concepts) };
+}
+export function issuerDollars(data: Support | undefined, file: CompanyFactsFile) {
+  if (!data || +file.cik !== 1046179 || data.filing.form !== "20-F") return;
+  const { filing, rows } = data,
+    end = filing.reportDate!;
+  const facts: CompanyFactsFile["facts"] = { "ifrs-full": {} };
+  for (const concept of concepts) {
+    if (!concept.startsWith("ifrs-full:")) continue;
+    const row = reported(rows, concept, end, "USD", true) ?? reported(rows, concept, end, "USD", false);
+    if (!row) continue;
+    const p: XbrlPoint = {
+      start: row.start,
+      end,
+      form: filing.form,
+      filed: filing.filed,
+      accn: filing.accession,
+      fy: Number(end.slice(0, 4)),
+      fp: "FY",
+      val: row.value,
+    };
+    facts["ifrs-full"][concept.split(":")[1]] = { units: { USD: [p] } };
+  }
+  const tags = facts["ifrs-full"];
+  if (
+    !tags.RevenueFromContractsWithCustomers ||
+    !tags.ProfitLossAttributableToOwnersOfParent ||
+    !tags.Assets ||
+    !tags.EquityAndLiabilities ||
+    tags.Assets.units.USD[0].val !== tags.EquityAndLiabilities.units.USD[0].val
+  )
+    return;
+  // Exclude the consolidated profit and equity aliases. Parent figures
+  // and total equity including minority interests have separate meanings.
+  delete tags.ProfitLoss;
+  delete tags.Equity;
+  return { ...file, facts };
+}
+function source(d: Support, r: InlineNumber) {
+  return {
+    kind: "sec-xbrl" as const,
+    provider: "SEC EDGAR · inline XBRL",
+    url: d.filing.url,
+    accession: d.filing.accession,
+    form: d.filing.form,
+    filed: d.filing.filed,
+    start: r.start,
+    end: r.end,
+    concept: r.concept,
+    title: r.member || r.concept,
+  };
+}
+export function attachSecurity(
+  profile: CompanyProfile,
+  file: CompanyFactsFile,
+  fin: Financials,
+  store: FactStore,
+  d?: Support,
+  kp = "",
+) {
+  const t = profile.ticker,
+    cik = +profile.cik;
+  const prefix = kp + t + ".";
+  const fy = fin.annual.at(-1);
+  if (!fy) return;
+  if (cik === 19617 && t === "JPM" && /^60/.test(profile.sic ?? "")) {
+    const dividend = annualSeries(file, "dividendPerShare", profile.cik).get(fy.fy);
+    if (
+      dividend &&
+      dividend.end === fy.periodEnd &&
+      dividend.start === fy.periodStart &&
+      dividend.value > 0
+    ) {
+      fin.dividend = store.add(
+        prefix + "dividend.FY" + fy.fy,
+        "Common dividends declared per share",
+        dividend.value,
+        "USD/share",
+        {
+          kind: "sec-xbrl",
+          provider: "SEC EDGAR",
+          title: dividend.concept,
+          concept: dividend.concept,
+          form: dividend.form,
+          accession: dividend.accession,
+          filed: dividend.filed,
+          url: dividend.url,
+          start: dividend.start,
+          end: dividend.end,
+        },
+        "FY" + fy.fy,
+      );
+      fin.security = "bank";
+    }
+    return;
+  }
+  if (!d) return;
+  if (cik === 1046179 && t === "TSM" && d.filing.form === "20-F" && d.filing.reportDate === fy.periodEnd) {
+    const row = reported(d.rows, cover, fy.periodEnd, "shares", false);
+    if (!row || row.value <= 0) return;
+    const ordinary = store.add(
+      prefix + "ordinaryShares",
+      "TSMC ordinary shares",
+      row.value,
+      "shares",
+      source(d, row),
+      row.end,
+    );
+    const ratio = store.add(
+      prefix + "adsRatio",
+      "Ordinary shares per ADS",
+      5,
+      "ratio",
+      {
+        ...source(d, row),
+        kind: "sec-filing",
+        concept: undefined,
+        title: "20-F cover · each ADS represents five common shares",
+      },
+      row.end,
+    );
+    fin.sharesOutstanding = store.addComputed(
+      prefix + "adsEquivalent",
+      "ADS equivalents at fiscal year end",
+      row.value / 5,
+      "shares",
+      "Ordinary shares / 5 per ADS",
+      [ordinary, ratio],
+      row.end,
+    );
+    const paid = reported(d.rows, interest, fy.periodEnd, "USD", true);
+    if (paid && paid.value >= 0 && paid.start === fy.periodStart)
+      fin.financingInterest = store.add(
+        prefix + "financingInterest",
+        "Interest paid in financing activities",
+        paid.value,
+        "USD",
+        source(d, paid),
+        "FY" + fy.fy,
+      );
+    fin.security = "ads";
+    fin.warnings.push(
+      "TSMC’s 20-F convenience translation in USD is used for one year only. Shares are fiscal year-end ADS equivalents. Currency changes and subsequent share changes are excluded.",
+    );
+    return;
+  }
+  const alphabet = cik === 1652044 && ["GOOGL", "GOOG"].includes(t);
+  const berkshire = cik === 1067983 && ["BRK-B", "BRK-A"].includes(t);
+  if (!alphabet && !berkshire && !(cik === 1326801 && t === "META")) return;
+  const members = ["us-gaap:CommonClassAMember", "us-gaap:CommonClassBMember"];
+  if (alphabet) members.push("goog:CapitalClassCMember");
+  const dates = new Set(d.rows.filter((r) => r.concept === cover).map((r) => r.end));
+  if (dates.size !== 1) return;
+  const end = [...dates][0];
+  if (end > d.filing.filed || end < d.filing.reportDate!) return;
+  const parts = members.map((m) => reported(d.rows, cover, end, "shares", false, m));
+  if (
+    parts.some((r) => !r || r.value <= 0) ||
+    d.rows.some((r) => r.concept === cover && !members.includes(r.member))
+  )
+    return;
+  const facts = parts.map((row, i) =>
+    store.add(
+      prefix + "cover." + i,
+      "Class " + ["A", "B", "C"][i] + " shares outstanding",
+      row!.value,
+      "shares",
+      source(d, row!),
+      end,
+    ),
+  );
+  const scale = berkshire ? 1500 : 1;
+  const ratio = store.add(
+    prefix + "classRatio",
+    "Class B economic units per Class A share",
+    scale,
+    "ratio",
+    {
+      ...source(d, parts[0]!),
+      kind: "sec-filing",
+      concept: undefined,
+      title: berkshire
+        ? "Shareholder rights · Class B has 1/1,500 of Class A distribution rights"
+        : "Equal distribution rights across common share classes",
+    },
+    end,
+  );
+  const count =
+    (Number(facts[0].value) * scale + Number(facts[1].value) + Number(facts[2]?.value ?? 0)) /
+    (t === "BRK-A" ? scale : 1);
+  fin.sharesOutstanding = store.addComputed(
+    prefix + "equivalentShares",
+    "Equivalent common shares for " + t,
+    count,
+    "shares",
+    berkshire
+      ? t === "BRK-A"
+        ? "A + B / 1,500"
+        : "A × 1,500 + B"
+      : "Sum of equal economic interests on one cover date",
+    [...facts, ratio],
+    end,
+  );
+  fin.security = berkshire ? "insurance" : "equivalent";
+  fin.warnings.push(
+    "Share-class estimate. All common shares are expressed in " +
+      t +
+      " economic units and priced at the selected class close. Voting and trading premiums can differ.",
+  );
+}
+
+export function predecessorFiling(file: CompanyFactsFile): FilingRef | undefined {
+  const point = file.facts["us-gaap"]?.Revenues?.units.USD?.find(
+    (p) =>
+      p.sourceCik === "0000034088" && p.form === "10-K" && p.end === "2025-12-31" && p.start === "2025-01-01",
+  );
+  if (point)
+    return {
+      form: point.form,
+      reportDate: point.end,
+      filed: point.filed,
+      accession: point.accn,
+      url: filingIndexUrl("34088", point.accn),
+      description: "Exxon Mobil Corporation · predecessor before July 2026",
+    };
+}
+
+// Dimensionless peer margins can be compared without converting yen to USD.
+export function nativePeer(p: CompanyProfile, d: Support, store: FactStore): PeerRow | undefined {
+  if (+p.cik !== 313838 || p.ticker !== "SONY" || d.filing.form !== "20-F") return;
+  const end = d.filing.reportDate!;
+  const rev = reported(d.rows, "ifrs-full:Revenue", end, "JPY", true);
+  if (!rev || rev.value <= 0) return;
+  const key = "peer:" + p.ticker + ".",
+    period = "Year ended " + end;
+  const native = (r: InlineNumber) =>
+    store.add(key + r.concept, r.concept, "JPY " + r.value, "text", source(d, r), period);
+  const base = native(rev);
+  const row: PeerRow = {
+    ticker: p.ticker,
+    name: p.name,
+    cik: p.cik,
+    periodEnd: end,
+    fy: Number(end.slice(0, 4)),
+    reason: "IFRS margins in JPY. Dollar totals and multiples excluded.",
+    factIds: {},
+  };
+  for (const [field, concept] of [
+    ["operatingMargin", "ProfitLossFromOperatingActivities"],
+    ["netMargin", "ProfitLossAttributableToOwnersOfParent"],
+  ] as const) {
+    const n = reported(d.rows, "ifrs-full:" + concept, end, "JPY", true);
+    if (!n || n.start !== rev.start) continue;
+    const f = store.addComputed(
+      key + field,
+      field === "operatingMargin" ? "Operating margin" : "Net margin",
+      n.value / rev.value,
+      "percent",
+      "Reported JPY earnings / reported JPY revenue",
+      [native(n), base],
+      period,
+    )!;
+    row[field] = n.value / rev.value;
+    row.factIds[field] = f.id;
+  }
+  if (Object.keys(row.factIds).length) return row;
+}

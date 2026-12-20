@@ -1,17 +1,18 @@
 "use client";
 import {
   dcf,
-  dcfPerShare,
+  scenarioValue,
   impliedGrowth,
   scenarioGrid,
   type DcfAssumptions,
-  type ValuationInputs,
+  type DiscountModel,
 } from "@/lib/finance/valuation";
+import { type EquityModel, modelBasis, modelNames, EQUITY_RATES } from "@/lib/finance/equity";
 import { formatMoney } from "@/lib/facts";
 const pct = (x: number) => (x * 100).toFixed(2) + "%";
 const perShare = (x?: number) => (x === undefined ? "Unavailable" : "$" + x.toFixed(2));
-export function initialScenario(v: ValuationInputs): DcfAssumptions {
-  return { ...v.assumptions, growth: v.impliedGrowth ?? 0 };
+export function initialScenario(v: DiscountModel): DcfAssumptions {
+  return { ...("kind" in v ? EQUITY_RATES : v.assumptions), growth: v.impliedGrowth ?? 0 };
 }
 export function ValuationLab({
   v,
@@ -19,34 +20,77 @@ export function ValuationLab({
   change,
   onCite,
 }: {
-  v: ValuationInputs;
+  v: DiscountModel;
   a: DcfAssumptions;
   change: (a: DcfAssumptions) => void;
   onCite: (id: string) => void;
 }) {
-  const target = impliedGrowth(v.fcf, v.enterpriseValue, a);
-  const result = dcf(v.fcf, a),
-    price = dcfPerShare(v.fcf, v.netCash, v.shares, a);
+  const equity = "kind" in v;
+  const base = equity ? v.base : v.fcf;
+  const target = impliedGrowth(base, equity ? v.price : v.enterpriseValue, a);
+  const result = dcf(base, a),
+    price = scenarioValue(v, a);
+  const rate = equity ? "Cost of equity" : "WACC";
   const grid = scenarioGrid(v, a);
   const controls = [
-    ["growth", "Firm cash flow growth", -50, 100, 0.25],
-    ["discountRate", "Discount rate (WACC)", Math.max(4, Math.round(a.terminalGrowth * 400) / 4 + 0.25), 25, 0.25],
+    [
+      "growth",
+      equity
+        ? v.kind === "dividend"
+          ? "Dividend growth"
+          : "Equity cash flow growth"
+        : "Firm cash flow growth",
+      -50,
+      100,
+      0.25,
+    ],
+    [
+      "discountRate",
+      equity ? rate : "Discount rate (WACC)",
+      Math.max(4, Math.round(a.terminalGrowth * 400) / 4 + 0.25),
+      25,
+      0.25,
+    ],
     ["terminalGrowth", "Terminal growth", -2, Math.min(6, Math.round(a.discountRate * 400) / 4 - 0.25), 0.25],
   ] as const;
-  const inputs = [
-    ["fcf", "Firm cash flow proxy", formatMoney(v.fcf)],
-    ["cash", "Cash", formatMoney(v.cash)],
-    ["debt", "Debt", formatMoney(v.debt)],
-    ["enterpriseValue", "Indicative EV", formatMoney(v.enterpriseValue)],
-    ["shares", "Shares", v.shares.toLocaleString()],
-    ["price", "Closing price", perShare(v.price)],
-  ] as const;
+  const inputs = equity
+    ? ([
+        [
+          "base",
+          v.kind === "dividend"
+            ? "Dividend per share"
+            : v.kind === "ads"
+              ? "Cash flow per ADS"
+              : "Cash flow per share",
+          perShare(v.base),
+        ],
+        ["price", "Closing price", perShare(v.price)],
+      ] as const)
+    : ([
+        ["fcf", "Firm cash flow proxy", formatMoney(v.fcf)],
+        ["cash", "Cash", formatMoney(v.cash)],
+        ["debt", "Debt", formatMoney(v.debt)],
+        ["enterpriseValue", "Indicative EV", formatMoney(v.enterpriseValue)],
+        ["shares", "Shares", v.shares.toLocaleString()],
+        ["price", "Closing price", perShare(v.price)],
+      ] as const);
+  const ids: Record<string, string | undefined> = v.factIds;
   return (
     <section className="card p-5" id="valuation">
-      <h2 className="text-xl font-semibold">Valuation lab</h2>
+      <h2 className="text-xl font-semibold">
+        Valuation lab{equity ? " · " + modelNames[v.kind] : " · Firm cash flow"}
+      </h2>
       <p className="my-2 text-sm text-ink-700">
-        Illustrative {a.years}-year scenario · FY{v.fy} operating cash flow less capex plus interest after an
-        assumed {pct(v.taxRate)} tax shield. Balances at {v.balanceDate}, close on {v.priceDate}.
+        {equity ? (
+          <>
+            {modelBasis[v.kind]} FY{v.fy} base · {a.years} years · close on {v.priceDate}.
+          </>
+        ) : (
+          <>
+            Illustrative {a.years}-year scenario · FY{v.fy} operating cash flow less capex plus interest after
+            an assumed {pct(v.taxRate)} tax shield. Balances at {v.balanceDate}, close on {v.priceDate}.
+          </>
+        )}
       </p>
       <div className="my-4 grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
         <div>
@@ -70,7 +114,10 @@ export function ValuationLab({
                       ...a,
                       growth: Math.min(
                         1,
-                        Math.max(-0.5, a.growth + (["ArrowLeft", "ArrowDown"].includes(e.key) ? -0.0025 : 0.0025)),
+                        Math.max(
+                          -0.5,
+                          a.growth + (["ArrowLeft", "ArrowDown"].includes(e.key) ? -0.0025 : 0.0025),
+                        ),
                       ),
                     });
                   }
@@ -80,7 +127,7 @@ export function ValuationLab({
             </label>
           ))}
           <p className="mb-3 text-xs text-ink-700">
-            WACC must exceed terminal growth by at least 0.25 percentage points.
+            {rate} must exceed terminal growth by at least 0.25 percentage points.
           </p>
           <div className="no-print flex flex-wrap gap-2">
             <button
@@ -90,7 +137,7 @@ export function ValuationLab({
             >
               Market-implied growth
             </button>
-            {v.suggestedGrowth !== undefined && (
+            {!equity && v.suggestedGrowth !== undefined && (
               <button className="btn" onClick={() => change({ ...a, growth: v.suggestedGrowth! })}>
                 Revenue CAGR {pct(v.suggestedGrowth)}
               </button>
@@ -120,10 +167,10 @@ export function ValuationLab({
           )}
           <div className="mt-4 overflow-x-auto" role="region" aria-label="Scenario sensitivity" tabIndex={0}>
             <table className="w-full text-right text-xs">
-              <caption className="mb-2 text-left font-medium">WACC by growth · USD per share</caption>
+              <caption className="mb-2 text-left font-medium">{rate} by growth · USD per share</caption>
               <thead>
                 <tr>
-                  <th>WACC</th>
+                  <th>{rate}</th>
                   {grid[0].map((p, i) => (
                     <th key={i} className="px-2">
                       {pct(p.growth)}
@@ -159,17 +206,82 @@ export function ValuationLab({
           <button
             className="rounded-lg bg-ink-100 p-3 text-left text-sm"
             key={k}
-            onClick={() => onCite(v.factIds[k]!)}
+            onClick={() => onCite(ids[k]!)}
           >
             <span className="block text-xs text-ink-700">{label}</span>
-            {n} <span className="text-xs text-accent-600">{v.factIds[k]}</span>
+            {n} <span className="text-xs text-accent-600">{ids[k]}</span>
           </button>
         ))}
       </div>
       <p className="mt-3 text-xs text-ink-700">
-        The bridge excludes investments and other claims. The JSON export includes the current scenario. The
-        evidence ledger retains the original assumptions.
+        {!equity && "The bridge excludes investments and other claims. "}The JSON export includes the current
+        scenario. The evidence ledger retains the original assumptions.
       </p>
+    </section>
+  );
+}
+
+export function BookLab({
+  v,
+  multiple,
+  setMultiple,
+  onCite,
+}: {
+  v: EquityModel;
+  multiple: number;
+  setMultiple: (n: number) => void;
+  onCite: (id: string) => void;
+}) {
+  const current = v.price / v.base;
+  return (
+    <section id="valuation" className="card p-5">
+      <h2 className="text-xl font-semibold">Valuation lab · Price to book</h2>
+      <p className="mt-2 text-sm text-ink-700">{modelBasis.book}</p>
+      <div className="my-5 grid gap-5 md:grid-cols-2">
+        <div>
+          <label className="block text-sm font-medium">
+            Book multiple <span className="float-right">{multiple.toFixed(2)}×</span>
+            <input
+              type="range"
+              min="0.1"
+              max="8"
+              step="any"
+              value={multiple}
+              aria-label="Book multiple"
+              aria-valuetext={multiple.toFixed(2) + " times"}
+              className="mt-2 block h-8 w-full accent-accent-600"
+              onChange={(e) => setMultiple(Number(e.target.value))}
+            />
+          </label>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              className="btn"
+              disabled={current < 0.1 || current > 8}
+              onClick={() => setMultiple(current)}
+            >
+              Market multiple {current.toFixed(2)}×
+            </button>
+            <button className="btn" onClick={() => setMultiple(1)}>
+              Reset to book
+            </button>
+          </div>
+        </div>
+        <div>
+          <p className="label">Scenario value per share</p>
+          <output data-testid="scenario-price" className="text-3xl font-semibold">
+            {perShare(multiple * v.base)}
+          </output>
+          <p className="mt-1 text-sm text-ink-700">Parent equity per share × selected multiple</p>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-3 text-sm">
+        <button className="btn" onClick={() => onCite(v.factIds.base)}>
+          FY{v.fy} book per share {perShare(v.base)} · {v.factIds.base}
+        </button>
+        <button className="btn" onClick={() => onCite(v.factIds.price)}>
+          Close {v.priceDate} · {perShare(v.price)} · {v.factIds.price}
+        </button>
+      </div>
     </section>
   );
 }

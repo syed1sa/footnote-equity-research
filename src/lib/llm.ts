@@ -1,3 +1,4 @@
+import { freeAvailable, gatewayJson } from "./gateway";
 import { reserve } from "./coordination";
 import { runSignal, runs } from "./runtime";
 import Anthropic from "@anthropic-ai/sdk";
@@ -11,7 +12,10 @@ export const WRITER_MODEL = process.env.ANTHROPIC_MODEL || "";
 export const FAST_MODEL = process.env.ANTHROPIC_FAST_MODEL || WRITER_MODEL;
 
 export function llmAvailable(): boolean {
-  return Boolean(WRITER_MODEL && (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN));
+  return (
+    freeAvailable() ||
+    Boolean(WRITER_MODEL && (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN))
+  );
 }
 
 let client: Anthropic | undefined;
@@ -62,6 +66,7 @@ export async function jsonCall<T>(args: JsonCallArgs<T>): Promise<JsonCallResult
   }
   const started = Date.now();
   try {
+    if (freeAvailable()) return await gatewayJson(args, max);
     const stream = getClient().beta.messages.stream(
       {
         model,

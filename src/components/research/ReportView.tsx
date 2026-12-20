@@ -12,7 +12,7 @@ const ChartSet = dynamic(() => import("./Charts").then((m) => m.ChartSet), {
   loading: () => <p role="status">Preparing charts…</p>,
 });
 import { SourceDrawer, type Lookup } from "./SourceDrawer";
-import { ValuationLab, initialScenario } from "./ValuationLab";
+import { BookLab, ValuationLab, initialScenario } from "./ValuationLab";
 import { QualityCard } from "./QualityCard";
 
 const CITE = /\[((?:[FNS]\d+)(?:\s*,\s*[FNS]\d+)*)\]/g;
@@ -48,13 +48,18 @@ export function ReportView({
   onRerun?: () => void;
 }) {
   const [open, setOpen] = useState<string>();
+  const model = report.valuation ?? report.equityModel;
+  const book = report.equityModel?.kind === "book" ? report.equityModel : undefined;
+  const [multiple, setMultiple] = useState(report.bookMultiple ?? 1);
   const [scenario, change] = useState(
-    () => report.scenario ?? (report.valuation ? initialScenario(report.valuation) : undefined),
+    () => report.scenario ?? (model && !book ? initialScenario(model) : undefined),
   );
   useEffect(() => {
     let closed: HTMLDetailsElement[] = [];
     const before = () => {
-      closed = Array.from(document.querySelectorAll<HTMLDetailsElement>(".report article details:not([open])"));
+      closed = Array.from(
+        document.querySelectorAll<HTMLDetailsElement>(".report article details:not([open])"),
+      );
       closed.forEach((d) => (d.open = true));
     };
     const after = () => {
@@ -80,6 +85,7 @@ export function ReportView({
   const t = report.profile.ticker;
   const last = report.annual[report.annual.length - 1];
   const fy = last ? `FY${last.fy}` : "";
+  const quote = byKey(t + ".price.session");
   const kpis: { label: string; fact?: Fact }[] = [
     { label: `Revenue ${fy}`, fact: byKey(`${t}.revenue.${fy}`) },
     { label: "Revenue growth", fact: byKey(`${t}.ratio.revenueGrowth.${fy}`) },
@@ -89,7 +95,7 @@ export function ReportView({
     { label: "P/E", fact: byKey(`${t}.pe`) },
   ];
   const ck = report.check;
-  const saved = { ...report, scenario };
+  const saved = { ...report, scenario, bookMultiple: book ? multiple : undefined };
 
   const exportMd = () =>
     download(`${t}-research-${report.generatedAt.slice(0, 10)}.md`, toMarkdown(saved), "text/markdown");
@@ -109,6 +115,14 @@ export function ReportView({
         {last ? <>· FY ended {last.periodEnd} · USD</> : "· Native currencies"}{" "}
         {report.prices.length > 0 && <>· Close {report.prices.at(-1)?.date}</>}
       </div>
+      {quote && (
+        <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-ink-700">
+          <button className="font-semibold text-accent-600 underline" onClick={() => setOpen(quote.id)}>
+            Session quote {formatFactValue(quote)} · {quote.id}
+          </button>
+          <span>{quote.period} · May be delayed. Scenarios use the completed daily close.</span>
+        </div>
+      )}
       <div className="flex flex-wrap items-start justify-between gap-6">
         <div>
           <div className="flex flex-wrap items-center gap-2 text-sm text-ink-500">
@@ -119,7 +133,8 @@ export function ReportView({
           </div>
           <h1 className="mt-1 text-3xl font-semibold tracking-tight">{report.profile.name}</h1>
           <p className="mt-1 text-sm text-ink-500">
-            Generated {new Date(report.generatedAt).toLocaleString()} in {(report.durationMs / 1000).toFixed(0)}s ·{" "}
+            Generated {new Date(report.generatedAt).toLocaleString()} in{" "}
+            {(report.durationMs / 1000).toFixed(0)}s ·{" "}
             {report.note.writer === "llm"
               ? `observations ordered by ${report.note.model}`
               : "deterministic data summary"}
@@ -276,8 +291,10 @@ export function ReportView({
                 <p>Quality checks unavailable.</p>
               )}
             </div>
-            {scenario && report.valuation ? (
-              <ValuationLab v={report.valuation} a={scenario} change={change} onCite={setOpen} />
+            {book ? (
+              <BookLab v={book} multiple={multiple} setMultiple={setMultiple} onCite={setOpen} />
+            ) : scenario && model ? (
+              <ValuationLab v={model} a={scenario} change={change} onCite={setOpen} />
             ) : (
               <section id="valuation" className="card p-5">
                 Valuation unavailable. Check the data exceptions above.

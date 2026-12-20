@@ -1,5 +1,16 @@
+import {
+  attachSecurity,
+  issuerDollars,
+  nativePeer,
+  predecessorFiling,
+  supplement,
+  withPredecessor,
+} from "./sec/supplement";
+import { resolveDebt } from "./sec/presented-debt";
+import { loadInline } from "./sec/inline";
 import { checkNote } from "./checker";
 import { FactStore } from "./facts";
+import { buildEquityModel } from "./finance/equity";
 import { computeMarketFacts } from "./finance/market";
 import { clean } from "./market/prices";
 import { consistentStructure } from "./writer/claims";
@@ -31,18 +42,22 @@ import { llmNote } from "./writer/llm-writer";
 
 /** Everything the pipeline reads from the outside world. Swapped for fixtures in tests. */
 export interface DataSources {
+  loadInline?: typeof loadInline;
   loadTickers: typeof edgar.loadTickers;
   loadSubmissions: typeof edgar.loadSubmissions;
   loadCompanyFacts: typeof edgar.loadCompanyFacts;
   loadPrices: typeof prices.loadPrices;
+  loadSession?: typeof prices.loadSession;
   loadNews: typeof news.loadNews;
 }
 
 export const liveSources: DataSources = {
+  loadInline,
   loadTickers: edgar.loadTickers,
   loadSubmissions: edgar.loadSubmissions,
   loadCompanyFacts: edgar.loadCompanyFacts,
   loadPrices: prices.loadPrices,
+  loadSession: prices.loadSession,
   loadNews: news.loadNews,
 };
 
@@ -50,6 +65,7 @@ export interface PipelineOptions {
   sources?: DataSources;
   /** Force the template writer even when an AI key is set. */
   useLlm?: boolean;
+  requestedAI?: boolean;
   maxPeers?: number;
   /** Use these peer tickers instead of the curated list or the model's suggestions. */
   peerTickers?: string[];
@@ -71,6 +87,8 @@ export async function runResearch(
   const origin = opts.sources && opts.sources !== liveSources ? "demo" : "live";
   const store = new FactStore();
   const warnings: string[] = [];
+  if (opts.requestedAI && !useLlm)
+    warnings.push("AI is unavailable for this run. Showing the verified ledger summary.");
 
   const step = async <T>(agent: AgentId, fn: () => Promise<T>, doneMsg?: (r: T) => string): Promise<T> => {
     const t0 = Date.now();
@@ -123,11 +141,25 @@ export async function runResearch(
   const filings = pickFilings(profile);
 
   // 2. Filings, market and news agents run in parallel.
-  const [fin, priceData, rawNews] = await Promise.all([
+  const [fin, priceData, rawNews, quote] = await Promise.all([
     step(
       "filings",
       async () => {
-        const facts = await src.loadCompanyFacts(profile.cik);
+        const [input, doc] = await Promise.all([
+          src.loadCompanyFacts(profile.cik),
+          supplement(profile, src.loadInline).catch(() => undefined),
+        ]);
+        if (+input.cik !== +profile.cik)
+          throw new PipelineError("Issuer identity did not match the statement file.");
+        const facts =
+          issuerDollars(doc, input) ?? (await withPredecessor(profile.ticker, input, src.loadCompanyFacts));
+        const predecessor = predecessorFiling(facts);
+        if (predecessor) {
+          filings.push({ ...predecessor, id: "S" + (filings.length + 1) });
+          warnings.push(
+            "XOM became a successor filer in July 2026. Prior periods link to Exxon Mobil Corporation’s filings under CIK 34088.",
+          );
+        }
         if (Number(facts.cik) !== Number(profile.cik))
           throw new PipelineError("Issuer identity did not match the statement file.");
         const usd = hasUsdFinancials(facts);
@@ -138,6 +170,8 @@ export async function runResearch(
           return raw;
         }
         const fin = buildFinancials(facts, profile.ticker, profile.cik, store);
+        attachSecurity(profile, facts, fin, store, doc);
+        resolveDebt(facts, fin, store, profile.ticker, doc);
         if (!fin.annual.length)
           throw new PipelineError("No annual financial statements were found in the XBRL data.");
         log(
@@ -171,9 +205,28 @@ export async function runResearch(
       },
       (n) => (n ? `${n.items.length} headlines from ${n.provider}` : "no news"),
     ),
+    src.loadSession?.(profile.ticker).catch(() => undefined),
   ]);
+  if (quote && !fin.referenceOnly) {
+    const at = quote.time.slice(0, 16).replace("T", " ") + " UTC";
+    store.add(
+      profile.ticker + ".price.session",
+      "Latest regular-session quote",
+      quote.price,
+      "USD/share",
+      {
+        kind: "market-data",
+        provider: "Yahoo Finance",
+        url: quote.url,
+        title: "Indicative USD price at " + at,
+        end: quote.time.slice(0, 10),
+      },
+      at,
+    );
+  }
 
   // 3. Financials agent: valuation and price statistics, all computed in code.
+  let equityModel: ResearchReport["equityModel"];
   let valuation: {
     inputs?: ValuationInputs;
     facts: Record<string, Fact | undefined>;
@@ -191,8 +244,10 @@ export async function runResearch(
       }
       const m = computeMarketFacts(store, profile, fin, priceData);
       valuation = computeValuation(store, profile.ticker, fin, m);
+      if (!valuation.inputs) equityModel = buildEquityModel(store, profile.ticker, fin, m);
       warnings.push(...fin.warnings);
-      quality = computeQuality(store, profile.ticker, fin.annual);
+      if (fin.security !== "bank" && fin.security !== "insurance")
+        quality = computeQuality(store, profile.ticker, fin.annual);
       const g = valuation.facts.impliedGrowth;
       if (g)
         log(
@@ -217,7 +272,7 @@ export async function runResearch(
       if (fin.referenceOnly || !useLlm || !newsItems.length) return newsItems;
       try {
         log("news", "Classifying headlines for relevance, sentiment and materiality.");
-        return await triageNews(profile.name, profile.ticker, newsItems);
+        return await triageNews(profile.name, profile.ticker, newsItems.slice(0, 12));
       } catch {
         warnings.push("Headlines could not be classified.");
         return newsItems;
@@ -358,7 +413,7 @@ export async function runResearch(
   }
   const report: ResearchReport = {
     schemaVersion: 2,
-    generatorVersion: "footnote/2.0",
+    generatorVersion: "footnote/2.1",
     origin,
     referenceOnly: fin.referenceOnly,
     runId: runs.getStore()?.id ?? crypto.randomUUID(),
@@ -380,6 +435,7 @@ export async function runResearch(
     warnings: [...new Set(warnings)],
     durationMs: Date.now() - started,
     valuation: valuation.inputs,
+    equityModel,
     quality: quality.result,
   };
   signal?.throwIfAborted();
@@ -542,18 +598,19 @@ async function buildPeers(
   const rows = await Promise.all(
     verified.map(async (e): Promise<PeerRow | undefined> => {
       try {
-        const [facts, subs, px] = await Promise.all([
+        const [input, subs, px] = await Promise.all([
           src.loadCompanyFacts(e.cik),
           src.loadSubmissions(e.cik),
           src.loadPrices(e.ticker).catch(() => undefined),
         ]);
-        if (
-          Number(subs.cik) !== Number(e.cik) ||
-          Number(facts.cik) !== Number(e.cik) ||
-          !hasUsdFinancials(facts)
-        )
-          throw Error("Unsupported peer data");
+        if (+subs.cik !== +e.cik || +input.cik !== +e.cik) throw Error("Wrong peer identity");
         const peerProfile = edgar.parseSubmissions(e, subs);
+        const doc = await supplement(peerProfile, src.loadInline).catch(() => undefined);
+        const native = doc && nativePeer(peerProfile, doc, store);
+        if (native) return native;
+        const facts =
+          issuerDollars(doc, input) ?? (await withPredecessor(e.ticker, input, src.loadCompanyFacts));
+        if (!hasUsdFinancials(facts)) throw Error("Unsupported peer data");
         const fin = buildFinancials(facts, e.ticker, e.cik, store, {
           years: 3,
           keyPrefix: "peer:",
@@ -561,6 +618,7 @@ async function buildPeers(
         });
         const cur = fin.annual[fin.annual.length - 1];
         if (!cur) throw Error("Missing peer statements");
+        attachSecurity(peerProfile, facts, fin, store, doc, "peer:");
         const mkt = computeMarketFacts(store, peerProfile, fin, px, "peer:");
         const r = fin.ratios;
         const ids: Record<string, string> = {};

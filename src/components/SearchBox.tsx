@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Access } from "./Access";
 type Match = { ticker: string; exchange: string; name: string; cik: string };
-export function SearchBox() {
+export function SearchBox({ allowAI = false }: { allowAI?: boolean }) {
+  const [ai, setAi] = useState(false);
   const router = useRouter();
   const [q, setQ] = useState(""),
     [matches, setMatches] = useState<Match[]>([]),
@@ -56,7 +57,7 @@ export function SearchBox() {
   }, [q, attempt]);
   function choose(m: Match) {
     clear();
-    router.push("/research/" + encodeURIComponent(m.ticker));
+    router.push("/research/" + encodeURIComponent(m.ticker) + (ai ? "?ai=on" : ""));
   }
   return (
     <div className="relative text-left">
@@ -110,6 +111,16 @@ export function SearchBox() {
         />
         <button className="btn primary">Search</button>
       </form>
+      {allowAI && (
+        <label className="mt-3 flex items-start gap-2 text-sm text-ink-700">
+          <input type="checkbox" checked={ai} onChange={(e) => setAi(e.target.checked)} className="mt-1" />
+          <span>
+            <b>AI-assisted report</b> · Send the ticker, public figures and headlines to NVIDIA Nemotron
+            through Vercel for sorting and news labels. The free provider may retain inputs. Calculations stay
+            in Footnote.
+          </span>
+        </label>
+      )}
       <p className="mt-2 text-sm text-ink-700" role="status">
         {message}
       </p>
@@ -135,7 +146,9 @@ export function SearchBox() {
             id={"match-" + i}
             role="option"
             aria-selected={i === idx}
-            className={"cursor-pointer px-4 py-3 text-sm hover:bg-ink-100 " + (idx === i ? "bg-accent-100" : "")}
+            className={
+              "cursor-pointer px-4 py-3 text-sm hover:bg-ink-100 " + (idx === i ? "bg-accent-100" : "")
+            }
             onClick={() => choose(m)}
           >
             <b>{m.ticker}</b> · {m.name}

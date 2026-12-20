@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { validEquity, EQUITY_RATES } from "./finance/equity";
 import { piotroski } from "./finance/quality";
 import { checkNote } from "./checker";
 import { consistentStructure } from "./writer/claims";
@@ -12,7 +13,13 @@ const str = z.string().max(2048),
 const id = z.string().regex(/^F[1-9]\d{0,7}$/);
 const ids = z.record(z.string().regex(/^[a-zA-Z]\w{0,60}$/), id);
 const url = z.union([z.literal(""), z.url({ protocol: /^https$/ })]);
-const point = z.object({ date, close: num.positive(), adjusted: optional, split: optional, dividend: optional });
+const point = z.object({
+  date,
+  close: num.positive(),
+  adjusted: optional,
+  split: optional,
+  dividend: optional,
+});
 const source = z.object({
   kind: z.enum(["sec-xbrl", "sec-filing", "market-data", "news", "computed"]),
   title: str,
@@ -190,12 +197,28 @@ const schema = z.object({
     summary: z.string().max(10000),
     sections: z
       .array(
-        z.object({ id: str, title: str, paragraphs: z.array(z.object({ text: z.string().max(10000) })).max(80) }),
+        z.object({
+          id: str,
+          title: str,
+          paragraphs: z.array(z.object({ text: z.string().max(10000) })).max(80),
+        }),
       )
       .max(40),
   }),
   warnings: z.array(str).max(200),
   valuation: valuation.optional(),
+  equityModel: z
+    .object({
+      kind: z.enum(["cash", "ads", "book", "dividend"]),
+      fy: num.int(),
+      base: num.positive(),
+      price: num.positive(),
+      priceDate: date,
+      factIds: z.object({ base: id, price: id }),
+      impliedGrowth: optional,
+    })
+    .optional(),
+  bookMultiple: num.min(0.1).max(8).optional(),
   scenario: assumptions.extend({ growth: num.min(-0.5).max(1) }).optional(),
   quality: z
     .object({
@@ -260,7 +283,8 @@ export function importReport(raw: unknown): ResearchReport {
               : "USD";
       if (!linked || linked.value !== value || linked.unit !== unit) invalid();
       if (!legacy) {
-        const prefix = "ticker" in row && !row.isSubject ? "peer:" + row.ticker + "." : data.profile.ticker + ".";
+        const prefix =
+          "ticker" in row && !row.isSubject ? "peer:" + row.ticker + "." : data.profile.ticker + ".";
         if (!linked.key.startsWith(prefix)) invalid();
         if ("periodStart" in row || ("fy" in row && !("ticker" in row))) {
           if (linked.key !== prefix + k + ".FY" + row.fy) invalid();
@@ -308,6 +332,18 @@ export function importReport(raw: unknown): ResearchReport {
   )
     invalid();
   const v = data.valuation;
+  const eq = data.equityModel;
+  if (
+    eq &&
+    (v ||
+      legacy ||
+      data.referenceOnly ||
+      !validEquity(eq, data.profile.ticker, data.annual.at(-1), seen) ||
+      data.prices.at(-1)?.close !== eq.price ||
+      data.prices.at(-1)?.date !== eq.priceDate)
+  )
+    invalid();
+  if (data.bookMultiple !== undefined && eq?.kind !== "book") invalid();
   if (v) {
     for (const k of [
       "fcf",
@@ -343,9 +379,10 @@ export function importReport(raw: unknown): ResearchReport {
   }
   if (
     data.scenario &&
-    (!v ||
+    ((!v && !eq) ||
+      eq?.kind === "book" ||
       data.scenario.discountRate <= data.scenario.terminalGrowth ||
-      data.scenario.years !== v.assumptions.years)
+      data.scenario.years !== (v?.assumptions.years ?? EQUITY_RATES.years))
   )
     invalid();
   const origin = legacy ? "unknown" : (data.origin ?? "unknown");
@@ -383,6 +420,8 @@ export function importReport(raw: unknown): ResearchReport {
     runId: data.runId ?? "legacy",
     withheld,
     check,
+    equityModel: withheld ? undefined : eq,
+    bookMultiple: withheld ? undefined : data.bookMultiple,
     valuation: withheld ? undefined : v,
     scenario: withheld ? undefined : data.scenario,
   } as ResearchReport;

@@ -47,9 +47,10 @@ export function LiveChecks() {
         <div>
           <h2 className="font-semibold">Live accounting checks on real SEC data</h2>
           <p className="mt-1 max-w-2xl text-sm text-ink-700">
-            For 12 issuers, compare reported totals with their components, check consecutive revenue quarters and
-            compare diluted EPS with a simple income-per-share estimate. Differences may require review of filing
-            definitions.
+            For 12 issuers, compare reported totals with their components, check consecutive revenue quarters
+            and compare diluted EPS with a simple income-per-share estimate. Where a filing lacks the
+            necessary tags, we show the gap and run a separate check of operating income, pretax income or
+            basic EPS when available.
           </p>
         </div>
         <button
@@ -126,8 +127,8 @@ export function LiveChecks() {
           </>
         ) : (
           <p className="mt-4 text-sm text-ink-500">
-            No results in this tab. A live run requires private access. The command-line check saves a separate
-            JSON file.
+            No results in this tab. A live run requires private access. The command-line check saves a
+            separate JSON file.
           </p>
         ))}
     </div>

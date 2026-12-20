@@ -41,7 +41,11 @@ export function ResearchRunner({ ticker, demo = false }: { ticker: string; demo?
         const res = await fetch("/api/research", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(demo ? { demo: true } : { query: ticker }),
+          body: JSON.stringify(
+            demo
+              ? { demo: true }
+              : { query: ticker, ai: new URLSearchParams(window.location.search).get("ai") === "on" },
+          ),
           signal,
         });
         if (!current) return;
@@ -60,7 +64,10 @@ export function ResearchRunner({ ticker, demo = false }: { ticker: string; demo?
                 [e.agent]: { ...s[e.agent], status: e.status, message: e.message, ms: e.ms },
               }));
             if (e.type === "log")
-              setAgents((s) => ({ ...s, [e.agent]: { ...s[e.agent], logs: [...s[e.agent].logs, e.message] } }));
+              setAgents((s) => ({
+                ...s,
+                [e.agent]: { ...s[e.agent], logs: [...s[e.agent].logs, e.message] },
+              }));
           },
           signal,
         );
@@ -87,7 +94,13 @@ export function ResearchRunner({ ticker, demo = false }: { ticker: string; demo?
   return (
     <div className="mx-auto max-w-3xl px-4 py-10">
       <h1 aria-live="polite" className="mb-5 text-2xl font-semibold">
-        {needCode ? "Sign in" : error ? "Research stopped" : demo ? "Preparing the fictional demo" : "Researching"}{" "}
+        {needCode
+          ? "Sign in"
+          : error
+            ? "Research stopped"
+            : demo
+              ? "Preparing the fictional demo"
+              : "Researching"}{" "}
         · {ticker}
       </h1>
       {needCode ? (
