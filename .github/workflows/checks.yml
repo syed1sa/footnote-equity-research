@@ -10,7 +10,8 @@ env:
   NEXT_TELEMETRY_DISABLED: "1"
 jobs:
   regression:
-    runs-on: ubuntu-latest
+    # Playwright 1.56.1 provides Chromium dependencies for Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
