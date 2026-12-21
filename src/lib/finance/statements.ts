@@ -23,6 +23,11 @@ const LABELS: Record<LineItem, string> = {
   grossProfit: "Gross profit",
   operatingIncome: "Operating income",
   netIncome: "Net income",
+  consolidatedProfit: "Consolidated profit including outside interests",
+  basicIncome: "Income available to common shareholders (basic)",
+  outsideProfit: "Profit attributable to noncontrolling interests",
+  netInterest: "Net interest income",
+  nonInterest: "Noninterest income",
   epsDiluted: "Diluted EPS",
   operatingCashFlow: "Operating cash flow",
   capex: "Capital expenditure",
@@ -59,7 +64,11 @@ export function addObservation(
   if (pair) {
     const [full, nine] = pair;
     const year = [...store.all()].find(
-      (f) => f.key.startsWith(keyPrefix + ticker + "." + obs.item + ".FY") && f.source.end === full.end,
+      (f) =>
+        f.key.startsWith(keyPrefix + ticker + "." + obs.item + ".FY") &&
+        f.source.end === full.end &&
+        f.source.concept === full.concept &&
+        f.value === full.value,
     );
     const inputs = [
       year ?? addObservation(store, ticker, full, "Year to " + full.end, keyPrefix),
@@ -127,6 +136,7 @@ const ROW_ITEMS: LineItem[] = [
 
 export interface Financials {
   referenceOnly?: boolean;
+  interimEnd?: string;
   warnings: string[];
   annual: AnnualRow[];
   latestBalance?: {
@@ -142,6 +152,11 @@ export interface Financials {
   sharesOutstanding?: Fact;
   security?: "bank" | "insurance" | "equivalent" | "ads";
   adsPriceEligible?: boolean;
+  staleAnnual?: boolean;
+  commonListing?: boolean;
+  perShareEligible?: boolean;
+  preferPayout?: boolean;
+  bookEligible?: boolean;
   financingInterest?: Fact;
   dividend?: Fact;
   ratios: Record<string, Fact | undefined>;
@@ -158,17 +173,52 @@ export function buildFinancials(
   ticker: string,
   cik: string,
   store: FactStore,
-  opts: { years?: number; keyPrefix?: string; quarterly?: boolean; document?: Support } = {},
+  opts: { years?: number; keyPrefix?: string; quarterly?: boolean; document?: Support; sic?: string } = {},
 ): Financials {
   const years = opts.years ?? 6;
   const kp = opts.keyPrefix ?? "";
   const warnings: string[] = [];
-  const calendar = issuerCalendar(facts);
+  const calendar = issuerCalendar(facts, warnings);
   const currencies = currencyCoverage(facts);
   const series = new Map<LineItem, Map<number, Observation>>();
   for (const item of [...ROW_ITEMS, "liabilitiesAndEquity" as LineItem, "consolidatedEquity" as LineItem])
     series.set(item, annualSeries(facts, item, cik, warnings, calendar));
 
+  // Keep operand-level citations. Consolidated profit alone is not a
+  // substitute for profit belonging to the parent company.
+  const derived = new Map<string, [Observation, Observation]>();
+  const combine = (metric: "netIncome" | "revenue", left: LineItem, right: LineItem, sign: number) => {
+    const a = annualSeries(facts, left, cik, [], calendar),
+      b = annualSeries(facts, right, cik, [], calendar);
+    const target = series.get(metric)!;
+    for (const [fy, x] of a) {
+      const y = b.get(fy);
+      const reported = target.get(fy);
+      const component =
+        metric === "revenue" &&
+        reported?.concept.startsWith("us-gaap:RevenueFromContractWithCustomer") &&
+        reported.accession === x.accession;
+      if (
+        (reported && !component) ||
+        !y ||
+        !x.start ||
+        x.start !== y.start ||
+        x.end !== y.end ||
+        x.accession !== y.accession ||
+        x.unit !== "USD" ||
+        y.unit !== "USD" ||
+        warnings.some((w) => w.startsWith("Review " + metric + " ending " + x.end))
+      )
+        continue;
+      const value = x.value + sign * y.value;
+      if (!Number.isFinite(value)) continue;
+      target.set(fy, { ...x, item: metric, value });
+      derived.set(metric + fy, [x, y]);
+    }
+  };
+  combine("netIncome", "consolidatedProfit", "outsideProfit", -1);
+  if (/^60/.test(opts.sic ?? "") || ["6211", "6199"].includes(opts.sic ?? ""))
+    combine("revenue", "netInterest", "nonInterest", 1);
   const allYears = new Set<number>();
   for (const fy of series.get("revenue")!.keys()) allYears.add(fy);
   for (const fy of series.get("netIncome")!.keys()) allYears.add(fy);
@@ -187,6 +237,10 @@ export function buildFinancials(
       return true;
     });
 
+  const alternateIncome = (["consolidatedProfit", "basicIncome"] as const).map((k) =>
+    annualSeries(facts, k, cik, [], calendar),
+  );
+  const dilutedIncome = annualSeries(facts, "dilutedIncome", cik, [], calendar);
   const annual: AnnualRow[] = fys.map((fy) => {
     const anchor = series.get("revenue")!.get(fy) ?? series.get("netIncome")!.get(fy)!;
     const row: AnnualRow = {
@@ -202,10 +256,69 @@ export function buildFinancials(
         warnings.push(`Period mismatch for ${item} in FY${fy}. Excluded.`);
         continue;
       }
-      const f = addObservation(store, ticker, obs, `FY${fy}`, kp);
+      const pair = derived.get(item + fy);
+      const f = pair
+        ? store.addComputed(
+            `${kp}${ticker}.${item}.FY${fy}`,
+            LABELS[item],
+            obs.value,
+            "USD",
+            item === "netIncome"
+              ? "Consolidated profit less noncontrolling interests"
+              : "Net interest income plus noninterest income",
+            pair.map((x) => addObservation(store, ticker, x, `FY${fy}`, kp)),
+            `FY${fy}`,
+            { start: obs.start, end: obs.end },
+          )!
+        : addObservation(store, ticker, obs, `FY${fy}`, kp);
       (row as unknown as Record<string, number>)[item] = obs.value;
       row.factIds[item as keyof AnnualRow["factIds"]] = f.id;
       if (!row.periodEnd || obs.end > row.periodEnd) row.periodEnd = obs.end;
+    }
+    if (row.netIncome === undefined) {
+      // Keep alternative profit definitions separate from parent income
+      // and out of parent margins, EPS and growth.
+      for (const series of alternateIncome) {
+        const x = series.get(fy);
+        if (!x || x.start !== row.periodStart || x.end !== row.periodEnd) continue;
+        const field = x.item === "consolidatedProfit" ? "consolidatedProfit" : "basicIncome";
+        const fact = addObservation(store, ticker, x, "FY" + fy, kp);
+        row[field] = x.value;
+        row.factIds[field] = fact.id;
+      }
+    }
+    // Use the diluted common numerator, never consolidated net income
+    // or basic EPS. The denominator must be from the very same filing.
+    const numerator = dilutedIncome.get(fy),
+      denominator = series.get("dilutedShares")?.get(fy);
+    if (
+      !row.factIds.epsDiluted &&
+      row.factIds.dilutedShares &&
+      numerator &&
+      denominator &&
+      denominator.value > 0 &&
+      numerator.start &&
+      numerator.start === row.periodStart &&
+      numerator.end === row.periodEnd &&
+      denominator.start === numerator.start &&
+      denominator.accession === numerator.accession &&
+      !warnings.some((s) => s.startsWith("Review epsDiluted ending " + row.periodEnd))
+    ) {
+      const income = addObservation(store, ticker, numerator, "FY" + fy, kp);
+      const eps = store.addComputed(
+        `${kp}${ticker}.epsDiluted.FY${fy}`,
+        "Diluted EPS from filed components",
+        numerator.value / denominator.value,
+        "USD/share",
+        "Income available to diluted common stockholders / weighted-average diluted shares. Filed components may be rounded.",
+        [income, row.factIds.dilutedShares],
+        "FY" + fy,
+        { start: numerator.start, end: numerator.end },
+      );
+      if (eps && typeof eps.value === "number") {
+        row.epsDiluted = eps.value;
+        row.factIds.epsDiluted = eps.id;
+      }
     }
     if (row.longTermDebt === undefined && +facts.cik === 1046179 && ticker === "TSM" && opts.document) {
       const bonds = translatedBorrowings(

@@ -126,13 +126,29 @@ export interface SubmissionsFile {
   };
 }
 
-const KEY_FORMS = new Set(["10-K", "10-Q", "8-K", "20-F", "40-F", "6-K", "10-K/A", "DEF 14A"]);
+const KEY_FORMS = new Set([
+  "10-K",
+  "10-Q",
+  "10-KT",
+  "8-K",
+  "8-K12B",
+  "20-F",
+  "40-F",
+  "6-K",
+  "10-K/A",
+  "DEF 14A",
+]);
 
 export function parseSubmissions(entry: TickerEntry, s: SubmissionsFile): CompanyProfile {
   const r = s.filings.recent;
   const filings: FilingRef[] = [];
-  for (let i = 0; i < r.accessionNumber.length && filings.length < 60; i++) {
+  // A stream of current reports can otherwise displace every annual or
+  // quarterly filing. Keep a reserved slot for each primary form.
+  const primary = new Set(["10-K", "10-KT", "10-Q", "20-F", "40-F", "8-K12B"]);
+  for (let i = 0; i < r.accessionNumber.length; i++) {
     if (!KEY_FORMS.has(r.form[i])) continue;
+    if (filings.length >= 60 && !primary.has(r.form[i])) continue;
+    primary.delete(r.form[i]);
     filings.push({
       form: r.form[i],
       filed: r.filingDate[i],
@@ -175,6 +191,7 @@ export interface CompanyFactsFile {
 }
 
 export interface XbrlPoint {
+  selection?: string;
   sourceCik?: string;
   start?: string;
   end: string;

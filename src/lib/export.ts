@@ -19,6 +19,17 @@ export function scenarioSummary(r: ResearchReport) {
   const eq = r.equityModel;
   if (eq) {
     const label = modelNames[eq.kind] + " · FY" + eq.fy + " · " + modelBasis[eq.kind];
+    if (eq.kind === "earnings") {
+      const multiple = r.earningsMultiple ?? Math.max(0.1, Math.min(10000, eq.price / eq.base));
+      return (
+        label +
+        " Multiple " +
+        multiple.toFixed(3) +
+        "× · " +
+        (eq.base * multiple).toFixed(2) +
+        " USD per share."
+      );
+    }
     if (eq.kind === "book")
       return (
         label +

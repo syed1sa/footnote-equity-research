@@ -53,6 +53,7 @@ export function referenceOnly(
   }
   return {
     referenceOnly: true,
+    interimEnd: quarterEnd,
     warnings: [
       quarterEnd
         ? "Interim statement references for the quarter ended " +

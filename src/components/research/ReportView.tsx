@@ -12,7 +12,7 @@ const ChartSet = dynamic(() => import("./Charts").then((m) => m.ChartSet), {
   loading: () => <p role="status">Preparing charts…</p>,
 });
 import { SourceDrawer, type Lookup } from "./SourceDrawer";
-import { BookLab, ValuationLab, initialScenario } from "./ValuationLab";
+import { MultipleLab, ValuationLab, initialScenario } from "./ValuationLab";
 import { headlineTopic } from "@/lib/news/topics";
 import { QualityCard } from "./QualityCard";
 
@@ -56,10 +56,17 @@ export function ReportView({
   );
   const topics = Array.from(new Set(newsByTopic.map((r) => r.label))).sort();
   const model = report.valuation ?? report.equityModel;
-  const book = report.equityModel?.kind === "book" ? report.equityModel : undefined;
-  const [multiple, setMultiple] = useState(report.bookMultiple ?? 1);
+  const simple =
+    report.equityModel?.kind === "book" || report.equityModel?.kind === "earnings"
+      ? report.equityModel
+      : undefined;
+  const [multiple, setMultiple] = useState(
+    simple?.kind === "earnings"
+      ? (report.earningsMultiple ?? Math.max(0.1, Math.min(10000, simple.price / simple.base)))
+      : (report.bookMultiple ?? 1),
+  );
   const [scenario, change] = useState(
-    () => report.scenario ?? (model && !book ? initialScenario(model) : undefined),
+    () => report.scenario ?? (model && !simple ? initialScenario(model) : undefined),
   );
   useEffect(() => {
     let closed: HTMLDetailsElement[] = [];
@@ -99,10 +106,18 @@ export function ReportView({
     { label: "Operating margin", fact: byKey(`${t}.ratio.operatingMargin.${fy}`) },
     { label: `Free cash flow ${fy}`, fact: byKey(`${t}.freeCashFlow.${fy}`) },
     { label: "Market cap", fact: byKey(`${t}.marketCap`) },
-    { label: "P/E", fact: byKey(`${t}.pe`) },
+    {
+      label: byKey(`${t}.pe`) ? "P/E" : "Annual P/E",
+      fact: byKey(`${t}.pe`) ?? byKey(`${t}.equityModel.pe`),
+    },
   ];
   const ck = report.check;
-  const saved = { ...report, scenario, bookMultiple: book ? multiple : undefined };
+  const saved = {
+    ...report,
+    scenario,
+    bookMultiple: simple?.kind === "book" ? multiple : undefined,
+    earningsMultiple: simple?.kind === "earnings" ? multiple : undefined,
+  };
 
   const exportMd = () =>
     download(`${t}-research-${report.generatedAt.slice(0, 10)}.md`, toMarkdown(saved), "text/markdown");
@@ -188,7 +203,7 @@ export function ReportView({
         className="no-print sticky top-14 z-20 mt-6 hidden flex-wrap gap-6 border-y border-ink-300 bg-[#f7f8fa] py-3 text-sm font-medium md:flex"
       >
         {(report.referenceOnly
-          ? ["Overview", "Ledger"]
+          ? ["Overview", "References", "Ledger"]
           : ["Overview", "Statements", "Quality", "Valuation", "References", "Ledger"]
         ).map((name) => (
           <a className="hover:text-accent-600" key={name} href={"#" + name.toLowerCase()}>
@@ -210,7 +225,35 @@ export function ReportView({
 
       {report.referenceOnly ? (
         <>
-          <Ledger facts={report.facts} onCite={setOpen} />
+          <section className="card mt-6 p-5">
+            <h2 className="text-xl font-semibold">Filing snapshot</h2>
+            <p className="mt-1 text-sm text-ink-700">
+              The ledger preserves the reported currency and dates. Annual valuation is unavailable.
+            </p>
+            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {report.facts
+                .filter(
+                  (f) =>
+                    f.key === t + ".price.last" ||
+                    ["revenue", "netIncome", "totalAssets", "cash", "totalLiabilities"].some((k) =>
+                      f.key.startsWith(t + ".original." + k + "."),
+                    ),
+                )
+                .map((f) => (
+                  <button
+                    key={f.id}
+                    className="min-w-0 rounded-lg border border-ink-200 p-3 text-left hover:border-ink-500"
+                    onClick={() => setOpen(f.id)}
+                  >
+                    <span className="block break-words text-xs text-ink-700">{f.label}</span>
+                    <span className="num my-1 block font-semibold">{formatFactValue(f)}</span>
+                    <span className="text-xs text-accent-600">
+                      {f.period} · {f.id}
+                    </span>
+                  </button>
+                ))}
+            </div>
+          </section>
         </>
       ) : (
         <>
@@ -277,8 +320,14 @@ export function ReportView({
               <h3 className="mt-5 font-semibold">Exceptions</h3>
               <p className="my-2 text-sm">
                 {report.warnings.length} warnings ·{" "}
-                {report.quality?.tests.filter((x) => x.pass === false).length ?? 0} failed checks ·{" "}
-                {report.quality?.tests.filter((x) => x.pass === undefined).length ?? 0} unavailable
+                {report.quality ? (
+                  <>
+                    {report.quality.tests.filter((x) => x.pass === false).length} failed checks ·{" "}
+                    {report.quality.tests.filter((x) => x.pass === undefined).length} unavailable
+                  </>
+                ) : (
+                  "Quality checklist omitted"
+                )}
               </p>
               <a href="#ledger" className="text-sm text-accent-600 underline">
                 Search the evidence →
@@ -298,8 +347,8 @@ export function ReportView({
                 <p>Quality checks unavailable.</p>
               )}
             </div>
-            {book ? (
-              <BookLab v={book} multiple={multiple} setMultiple={setMultiple} onCite={setOpen} />
+            {simple ? (
+              <MultipleLab v={simple} multiple={multiple} setMultiple={setMultiple} onCite={setOpen} />
             ) : scenario && model ? (
               <ValuationLab v={model} a={scenario} change={change} onCite={setOpen} />
             ) : (
@@ -307,97 +356,99 @@ export function ReportView({
                 Valuation unavailable. Check the data exceptions above.
               </section>
             )}
-            <section id="references" className="card p-5">
-              <h2 className="font-semibold">Related filings</h2>
-              <p className="mb-3 text-sm text-ink-700">Document metadata only. No full-text analysis.</p>
-              <div className="flex flex-wrap gap-2">
-                {report.filings.map((f) => (
-                  <button key={f.id} className="btn" onClick={() => setOpen(f.id)}>
-                    {f.form} · {f.filed} · {f.id}
-                  </button>
-                ))}
-              </div>
-            </section>
-            {/* News */}
-            {report.news.length > 0 && (
-              <div className="card p-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-xl font-semibold">Headlines</h2>
-                    <p className="mt-1 text-xs text-ink-700">
-                      Topics use words in the headline. Interpretations are unverified.
-                    </p>
-                  </div>
-                  {topics.length > 1 && (
-                    <label className="no-print block min-w-0 max-w-full text-sm">
-                      <span className="sr-only">Filter headlines by topic</span>
-                      <select
-                        className="block max-w-full rounded-lg border border-ink-300 bg-white p-2"
-                        value={topic}
-                        onChange={(e) => setTopic(e.target.value)}
-                      >
-                        <option value="">All topics ({report.news.length})</option>
-                        {topics.map((t) => (
-                          <option key={t} value={t}>
-                            {t} ({newsByTopic.filter((x) => x.label === t).length})
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-                </div>
-                <ul className="mt-3 divide-y divide-ink-100" aria-label="News headlines">
-                  {newsByTopic.map(({ n, label }) => (
-                    <li
-                      key={n.id}
-                      className={`${topic && topic !== label ? "hidden print:flex" : "flex"} flex-wrap gap-3 py-2.5`}
-                    >
-                      <button className="cite mt-0.5 h-fit" onClick={() => setOpen(n.id)}>
-                        {n.id}
-                      </button>
-                      <div className="min-w-0 flex-1">
-                        <a
-                          href={n.url || undefined}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-sm font-medium hover:underline"
-                        >
-                          {n.title}
-                        </a>
-                        <p className="mt-0.5 text-xs text-ink-500">
-                          <span className="font-medium text-ink-700">{label}</span> · {n.publisher} ·{" "}
-                          {n.published.slice(0, 10)}
-                          {n.why && <> · Interpretation · {n.why}</>}
-                        </p>
-                      </div>
-                      {n.sentiment && (
-                        <span
-                          className={`h-fit shrink-0 rounded-full px-2 py-0.5 text-[11px] ${
-                            n.sentiment === "positive"
-                              ? "bg-emerald-50 text-emerald-700"
-                              : n.sentiment === "negative"
-                                ? "bg-red-50 text-red-700"
-                                : "bg-ink-100 text-ink-700"
-                          }`}
-                        >
-                          {n.sentiment} · {n.materiality}
-                        </span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            <Ledger facts={report.facts} onCite={setOpen} />
-            {agents && (
-              <details className="card no-print p-4">
-                <summary>Run details</summary>
-                <AgentPanel agents={agents} />
-              </details>
-            )}
           </div>
         </>
       )}
+      <div className="mt-5 space-y-5">
+        <section id="references" className="card p-5">
+          <h2 className="font-semibold">Related filings</h2>
+          <p className="mb-3 text-sm text-ink-700">Document metadata only. No full-text analysis.</p>
+          <div className="flex flex-wrap gap-2">
+            {report.filings.map((f) => (
+              <button key={f.id} className="btn" onClick={() => setOpen(f.id)}>
+                {f.form} · {f.filed} · {f.id}
+              </button>
+            ))}
+          </div>
+        </section>
+        {/* News */}
+        {report.news.length > 0 && (
+          <div className="card p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-semibold">Headlines</h2>
+                <p className="mt-1 text-xs text-ink-700">
+                  Topics use words in the headline. Interpretations are unverified.
+                </p>
+              </div>
+              {topics.length > 1 && (
+                <label className="no-print block min-w-0 max-w-full text-sm">
+                  <span className="sr-only">Filter headlines by topic</span>
+                  <select
+                    className="block max-w-full rounded-lg border border-ink-300 bg-white p-2"
+                    value={topic}
+                    onChange={(e) => setTopic(e.target.value)}
+                  >
+                    <option value="">All topics ({report.news.length})</option>
+                    {topics.map((t) => (
+                      <option key={t} value={t}>
+                        {t} ({newsByTopic.filter((x) => x.label === t).length})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+            <ul className="mt-3 divide-y divide-ink-100" aria-label="News headlines">
+              {newsByTopic.map(({ n, label }) => (
+                <li
+                  key={n.id}
+                  className={`${topic && topic !== label ? "hidden print:flex" : "flex"} flex-wrap gap-3 py-2.5`}
+                >
+                  <button className="cite mt-0.5 h-fit" onClick={() => setOpen(n.id)}>
+                    {n.id}
+                  </button>
+                  <div className="min-w-0 flex-1">
+                    <a
+                      href={n.url || undefined}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-sm font-medium hover:underline"
+                    >
+                      {n.title}
+                    </a>
+                    <p className="mt-0.5 text-xs text-ink-500">
+                      <span className="font-medium text-ink-700">{label}</span> · {n.publisher} ·{" "}
+                      {n.published.slice(0, 10)}
+                      {n.why && <> · Interpretation · {n.why}</>}
+                    </p>
+                  </div>
+                  {n.sentiment && (
+                    <span
+                      className={`h-fit shrink-0 rounded-full px-2 py-0.5 text-[11px] ${
+                        n.sentiment === "positive"
+                          ? "bg-emerald-50 text-emerald-700"
+                          : n.sentiment === "negative"
+                            ? "bg-red-50 text-red-700"
+                            : "bg-ink-100 text-ink-700"
+                      }`}
+                    >
+                      {n.sentiment} · {n.materiality}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <Ledger facts={report.facts} onCite={setOpen} />
+        {agents && (
+          <details className="card no-print p-4">
+            <summary>Run details</summary>
+            <AgentPanel agents={agents} />
+          </details>
+        )}
+      </div>
       {open && <SourceDrawer id={open} lookup={lookup} onClose={() => setOpen(undefined)} />}
     </div>
   );

@@ -62,6 +62,8 @@ const annual = z.object({
   periodStart: date.optional(),
   factIds: ids,
   operatingIncome: optional,
+  consolidatedProfit: optional,
+  basicIncome: optional,
   epsDiluted: optional,
   grossProfit: optional,
   costOfRevenue: optional,
@@ -209,7 +211,7 @@ const schema = z.object({
   valuation: valuation.optional(),
   equityModel: z
     .object({
-      kind: z.enum(["cash", "ads", "book", "dividend"]),
+      kind: z.enum(["cash", "ads", "book", "dividend", "earnings"]),
       fy: num.int(),
       base: num.positive(),
       price: num.positive(),
@@ -219,6 +221,7 @@ const schema = z.object({
     })
     .optional(),
   bookMultiple: num.min(0.1).max(8).optional(),
+  earningsMultiple: num.min(0.1).max(10000).optional(),
   scenario: assumptions.extend({ growth: num.min(-0.5).max(1) }).optional(),
   quality: z
     .object({
@@ -244,15 +247,46 @@ export function importReport(raw: unknown): ResearchReport {
   );
   if (!parsed.success) invalid();
   const data = parsed.data;
+  if (data.referenceOnly && data.prices.length) {
+    const close = data.prices[0],
+      ticker = data.profile.ticker;
+    const price = data.facts.find((f) => f.key === ticker + ".price.last");
+    if (
+      data.prices.length !== 1 ||
+      !data.profile.tickers?.includes(ticker) ||
+      !price ||
+      price.value !== close.close ||
+      price.source.end !== close.date ||
+      !data.facts.some(
+        (f) =>
+          f.source.kind === "sec-xbrl" &&
+          f.source.form === "10-Q" &&
+          f.source.end &&
+          f.source.end <= close.date &&
+          String(f.value).startsWith("USD "),
+      )
+    )
+      invalid();
+  }
   if (
     data.referenceOnly
       ? data.annual.length ||
         data.quarters.length ||
-        data.prices.length ||
         data.quality ||
         data.valuation ||
         data.peers.length ||
-        data.facts.some((f) => f.unit !== "text")
+        data.facts.some(
+          (f) =>
+            f.unit !== "text" &&
+            !(
+              data.prices.length === 1 &&
+              f.source.kind === "market-data" &&
+              f.unit === "USD/share" &&
+              typeof f.value === "number" &&
+              f.value > 0 &&
+              [".price.last", ".price.session"].some((s) => f.key === data.profile.ticker + s)
+            ),
+        )
       : !data.annual.length
   )
     invalid();
@@ -343,6 +377,7 @@ export function importReport(raw: unknown): ResearchReport {
       data.prices.at(-1)?.date !== eq.priceDate)
   )
     invalid();
+  if (data.earningsMultiple !== undefined && eq?.kind !== "earnings") invalid();
   if (data.bookMultiple !== undefined && eq?.kind !== "book") invalid();
   if (v) {
     for (const k of [
@@ -381,6 +416,7 @@ export function importReport(raw: unknown): ResearchReport {
     data.scenario &&
     ((!v && !eq) ||
       eq?.kind === "book" ||
+      eq?.kind === "earnings" ||
       data.scenario.discountRate <= data.scenario.terminalGrowth ||
       data.scenario.years !== (v?.assumptions.years ?? EQUITY_RATES.years))
   )
@@ -422,6 +458,7 @@ export function importReport(raw: unknown): ResearchReport {
     check,
     equityModel: withheld ? undefined : eq,
     bookMultiple: withheld ? undefined : data.bookMultiple,
+    earningsMultiple: withheld ? undefined : data.earningsMultiple,
     valuation: withheld ? undefined : v,
     scenario: withheld ? undefined : data.scenario,
   } as ResearchReport;

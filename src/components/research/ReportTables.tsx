@@ -28,6 +28,8 @@ export function ReportTables({ report, setOpen }: { report: ResearchReport; setO
                 ["operatingIncome", "Operating income"],
                 ["operatingMargin", "Operating margin"],
                 ["netIncome", "Net income"],
+                ["consolidatedProfit", "Consolidated profit incl. outside interests"],
+                ["basicIncome", "Income available to common (basic)"],
                 ["netMargin", "Net margin"],
                 ["epsDiluted", "Diluted EPS"],
                 ["operatingCashFlow", "Operating cash flow"],
@@ -42,40 +44,49 @@ export function ReportTables({ report, setOpen }: { report: ResearchReport; setO
                 ["shortBorrowings", "Short borrowing"],
                 ["interestPaid", "Cash interest paid"],
               ] as const
-            ).map(([k, label]) => (
-              <tr key={k} className="border-b border-ink-100 last:border-0">
-                <td className="py-1.5 pr-4 text-ink-700">{label}</td>
-                {report.annual.map((r) => {
-                  if (k === "grossMargin" || k === "operatingMargin" || k === "netMargin") {
-                    const f = byKey(t + ".ratio." + k + ".FY" + r.fy);
+            )
+              .filter(
+                ([k]) =>
+                  (k !== "consolidatedProfit" && k !== "basicIncome") ||
+                  report.annual.some((y) => y[k] !== undefined),
+              )
+              .map(([k, label]) => (
+                <tr key={k} className="border-b border-ink-100 last:border-0">
+                  <td className="py-1.5 pr-4 text-ink-700">{label}</td>
+                  {report.annual.map((r) => {
+                    if (k === "grossMargin" || k === "operatingMargin" || k === "netMargin") {
+                      const f = byKey(t + ".ratio." + k + ".FY" + r.fy);
+                      return (
+                        <td key={r.fy} className="py-1.5 pl-4 text-right text-ink-700">
+                          {f ? (
+                            <button className="hover:underline" onClick={() => setOpen(f.id)}>
+                              {formatFactValue(f)}
+                            </button>
+                          ) : (
+                            "–"
+                          )}
+                        </td>
+                      );
+                    }
+                    const id = r.factIds[k];
+                    const val = r[k];
                     return (
-                      <td key={r.fy} className="py-1.5 pl-4 text-right text-ink-700">
-                        {f ? (
-                          <button className="hover:underline" onClick={() => setOpen(f.id)}>
-                            {formatFactValue(f)}
+                      <td key={r.fy} className="py-1.5 pl-4 text-right">
+                        {id && val !== undefined ? (
+                          <button
+                            onClick={() => setOpen(id)}
+                            className="hover:text-accent-600 hover:underline"
+                          >
+                            {k === "epsDiluted" ? `$${val.toFixed(2)}` : formatMoney(val)}
                           </button>
                         ) : (
-                          "–"
+                          <span className="text-ink-300">–</span>
                         )}
                       </td>
                     );
-                  }
-                  const id = r.factIds[k];
-                  const val = r[k];
-                  return (
-                    <td key={r.fy} className="py-1.5 pl-4 text-right">
-                      {id && val !== undefined ? (
-                        <button onClick={() => setOpen(id)} className="hover:text-accent-600 hover:underline">
-                          {k === "epsDiluted" ? `$${val.toFixed(2)}` : formatMoney(val)}
-                        </button>
-                      ) : (
-                        <span className="text-ink-300">–</span>
-                      )}
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
+                  })}
+                </tr>
+              ))}
           </tbody>
         </table>
       </div>
@@ -85,8 +96,8 @@ export function ReportTables({ report, setOpen }: { report: ResearchReport; setO
         <div className="card overflow-x-auto p-5" role="region" aria-label="Comparison group" tabIndex={0}>
           <p className="label">Comparison group · check period ends and multiple bases</p>
           <p className="mt-1 text-sm">
-            Medians use at least two eligible issuers with matching bases and similar period ends. Small groups are
-            descriptive only.
+            Medians use at least two eligible issuers with matching bases and similar period ends. Small
+            groups are descriptive only.
           </p>
           <table className="num mt-3 w-full text-sm">
             <thead>
@@ -114,7 +125,8 @@ export function ReportTables({ report, setOpen }: { report: ResearchReport; setO
               {report.peers.map((p) => {
                 const cell = (key: string, v: number | undefined, unit: "USD" | "percent" | "x") => {
                   const id = p.factIds[key];
-                  if (v === undefined || !id) return <td className="py-1.5 pl-3 text-right text-ink-300">–</td>;
+                  if (v === undefined || !id)
+                    return <td className="py-1.5 pl-3 text-right text-ink-300">–</td>;
                   return (
                     <td className="py-1.5 pl-3 text-right">
                       <button onClick={() => setOpen(id)} className="hover:text-accent-600 hover:underline">

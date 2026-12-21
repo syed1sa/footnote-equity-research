@@ -53,6 +53,14 @@ export function readInline(html: string, cik: string, concepts: Set<string>): In
     );
     if (measures.length === 1 && /^(iso4217:[A-Z]{3}|xbrli:shares)$/.test(measures[0]))
       units.set(attributes(m[1]).id, measures[0].split(":")[1]);
+    else if (
+      measures.length === 2 &&
+      measures[0] === "iso4217:USD" &&
+      measures[1] === "xbrli:shares" &&
+      /<xbrli:unitNumerator\b[^>]*>\s*<xbrli:measure>\s*iso4217:USD\s*<\/xbrli:measure>/i.test(m[2]) &&
+      /<xbrli:unitDenominator\b[^>]*>\s*<xbrli:measure>\s*xbrli:shares\s*<\/xbrli:measure>/i.test(m[2])
+    )
+      units.set(attributes(m[1]).id, "USD/shares");
   }
   const contexts = new Map<string, { end: string; start?: string; member: string }>();
   for (const m of html.matchAll(/<xbrli:context\b([^>]*)>([\s\S]*?)<\/xbrli:context>/gi)) {
@@ -116,4 +124,43 @@ export function reported(
   );
   if (found.length && found.every((r) => r.value === found[0].value && r.start === found[0].start))
     return found[0];
+}
+
+// The ticker list can contain several preferred series, bonds and warrants.
+// Require the exact requested ticker and common-stock title in the same
+// issuer context. Class-specific diluted figures are never added together.
+export function commonTitle(html: string, cik: string, ticker: string) {
+  if (html.length > 24_000_000 || !(+cik > 0)) return;
+  const ids = new Set<string>(),
+    common = new Map<string, string>(),
+    symbols = new Set<string>();
+  for (const m of html.matchAll(/<xbrli:context\b([^>]*)>([\s\S]*?)<\/xbrli:context>/gi)) {
+    const ctx = attributes(m[1]).id;
+    if (ctx && Number(m[2].match(/<xbrli:identifier\b[^>]*>\s*(\d+)\s*</i)?.[1]) === +cik) ids.add(ctx);
+  }
+  for (const m of html.matchAll(/<ix:nonNumeric\b([^>]*?)>([\s\S]*?)<\/ix:nonNumeric>/gi)) {
+    const a = attributes(m[1]),
+      ctx = a.contextref;
+    if (!ids.has(ctx) || a["xsi:nil"] || a.continuedat || /ix:exclude/i.test(m[2])) continue;
+    const v = m[2]
+      .replace(/<[^>]*>/g, "")
+      .replace(/&#160;|&nbsp;|\s+/g, " ")
+      .trim();
+    // Brown-Forman uses BFA/BFB in its filings and BF-A/BF-B in the SEC ticker directory.
+    const symbol = +cik === 14693 && /^BF[AB]$/.test(v) ? "BF-" + v[2] : v.toUpperCase().replace(".", "-");
+    if (a.name === "dei:TradingSymbol" && symbol === ticker) symbols.add(ctx);
+    if (
+      a.name === "dei:Security12bTitle" &&
+      /\b(?:common|ordinary)\s+(?:stock|shares?)\b/i.test(v) &&
+      !/preferred|preference|depositary|debenture|units?\b|warrants?|\bnotes?\b|rights? to|bonds?/i.test(v)
+    ) {
+      if (common.has(ctx) && common.get(ctx) !== v) return;
+      common.set(ctx, v);
+    }
+  }
+  const titles = new Set([...symbols].map((id) => common.get(id)).filter(Boolean));
+  if (titles.size === 1) return [...titles][0];
+}
+export function listsCommon(html: string, cik: string, ticker: string) {
+  return !!commonTitle(html, cik, ticker);
 }

@@ -1,4 +1,6 @@
-import { fetchCached } from "../http";
+import { setTimeout as delay } from "node:timers/promises";
+import { runSignal } from "../runtime";
+import { fetchCached, HttpError } from "../http";
 import type { NewsItem } from "../types";
 
 const decode = (s: string) =>
@@ -38,7 +40,9 @@ export function parseRss(xml: string, max = 25): Omit<NewsItem, "id">[] {
   return items.filter((i) => i.title && i.url);
 }
 
-export function parseFinnhub(rows: { headline: string; url: string; source: string; datetime: number; summary?: string }[]) {
+export function parseFinnhub(
+  rows: { headline: string; url: string; source: string; datetime: number; summary?: string }[],
+) {
   return rows
     .filter((r) => r.headline && r.url)
     .map((r) => ({
@@ -92,17 +96,32 @@ export async function loadNews(ticker: string, companyName: string): Promise<New
   }
 
   // Google News RSS needs no key. Search on the company name plus the ticker.
-  const shortName = companyName.replace(/\b(inc|corp|corporation|co|ltd|plc|holdings|group|the)\b\.?/gi, "").replace(/[,/]/g, " ").replace(/\s+/g, " ").trim();
-  const q = encodeURIComponent(`"${shortName}" OR ${ticker} stock when:30d`);
-  try {
-    const xml = await fetchCached<string>(`https://news.google.com/rss/search?q=${q}&hl=en-US&gl=US&ceid=US:en`, {
-      as: "text",
-      revalidate: 1800,
-    });
-    const items = dedupeNews(parseRss(xml, 40)).slice(0, 25);
-    if (items.length) return { provider: "Google News", items };
-  } catch (e) {
-    console.warn(`[news] Google News failed: ${(e as Error).message}`);
+  const shortName = companyName
+    .replace(/\b(inc|corp|corporation|co|ltd|plc|holdings|group|the)\b\.?/gi, "")
+    .replace(/[,/]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const searches = [`"${shortName}" OR ${ticker} stock when:30d`, `"${shortName}" stock when:30d`];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const signal = runSignal();
+    if (signal?.aborted) return;
+    if (attempt > 0) await delay(600, undefined, { signal });
+    const q = encodeURIComponent(searches[attempt]);
+    try {
+      const xml = await fetchCached<string>(
+        `https://news.google.com/rss/search?q=${q}&hl=en-US&gl=US&ceid=US:en`,
+        {
+          as: "text",
+          revalidate: 1800,
+        },
+      );
+      const items = dedupeNews(parseRss(xml, 40)).slice(0, 25);
+      if (items.length) return { provider: "Google News", items };
+    } catch (e) {
+      if (signal?.aborted || !(e instanceof HttpError) || (e.status < 500 && e.status !== 408)) break;
+      // Retry transport failures once. Respect explicit refusals and quotas.
+      searches[1] = searches[0];
+    }
   }
   return undefined;
 }

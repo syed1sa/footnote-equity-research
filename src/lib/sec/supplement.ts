@@ -1,7 +1,7 @@
 import type { CompanyFactsFile, XbrlPoint } from "./edgar";
-import { filingIndexUrl } from "./edgar";
+import { filingDocUrl, filingIndexUrl } from "./edgar";
 import { interimEnd, annualSeries, CONCEPTS } from "./xbrl";
-import { readInline, reported, type InlineNumber, type loadInline } from "./inline";
+import { commonTitle, listsCommon, readInline, reported, type InlineNumber, type loadInline } from "./inline";
 import type { FactStore } from "../facts";
 import type { Financials } from "../finance/statements";
 import type { CompanyProfile, FilingRef, PeerRow } from "../types";
@@ -14,6 +14,38 @@ export async function withPredecessor(
   file: CompanyFactsFile,
   load: (cik: string) => Promise<CompanyFactsFile>,
 ) {
+  // The merger changed the reporting perimeter. Preserve source CIKs and
+  // do not project the predecessor's share count onto the combined entity.
+  // https://www.sec.gov/Archives/edgar/data/2134688/000110465926137625/tm2631345d27_8k12b.htm
+  if (
+    ticker === "SYY" &&
+    +file.cik === 2134688 &&
+    /^sysco holdings/i.test(file.entityName) &&
+    !interimEnd(file) &&
+    !annualSeries(file, "totalAssets", String(file.cik)).size
+  ) {
+    const old = await load("0000096021").catch(() => undefined);
+    if (!old || +old.cik !== 96021 || !/^sysco/i.test(old.entityName)) return file;
+    const mapped: CompanyFactsFile["facts"]["us-gaap"] = {};
+    const names = new Set(
+      Object.values(CONCEPTS)
+        .flat()
+        .map((k) => k.split(":")[1]),
+    );
+    for (const [tag, part] of Object.entries(old.facts["us-gaap"] ?? {})) {
+      if (!names.has(tag)) continue;
+      const units = Object.fromEntries(
+        Object.entries(part.units).map(([unit, pts]) => [
+          unit,
+          pts
+            .filter((p) => p.filed < "2026-12-15" && p.end >= "2019-01-01" && p.end < "2026-12-15")
+            .map((p) => ({ ...p, sourceCik: "0000096021" })),
+        ]),
+      );
+      mapped[tag] = { ...part, units };
+    }
+    return { ...file, facts: { "us-gaap": mapped } };
+  }
   if (ticker !== "XOM" || +file.cik !== 2115436 || !interimEnd(file)) return file;
   const old = await load("0000034088").catch(() => undefined);
   if (!old || +old.cik !== 34088 || !/^exxon mobil/i.test(old.entityName) || !/^exxon/i.test(file.entityName))
@@ -73,12 +105,27 @@ const concepts = new Set([
     .flat()
     .filter((c) => c.startsWith("ifrs-full:")),
 ]);
-export type Support = { filing: FilingRef; rows: InlineNumber[] };
+export type Support = { filing: FilingRef; rows: InlineNumber[]; common?: boolean };
 export async function supplement(profile: CompanyProfile, load?: typeof loadInline) {
-  if (!load || ![1652044, 1326801, 1067983, 1046179, 313838, 1033767, 200406].includes(+profile.cik)) return;
+  if (
+    !load ||
+    ((profile.tickers?.length ?? 0) < 2 &&
+      ![1652044, 1326801, 1067983, 1046179, 313838, 1033767, 200406].includes(+profile.cik))
+  )
+    return;
   const filing = profile.filings.find((f) => ["10-Q", "10-K", "20-F"].includes(f.form));
   if (!filing?.reportDate) return;
-  const html = await load(profile, filing);
+  let html = await load(profile, filing);
+  // Citigroup reports its registered classes on the second cover document.
+  if (
+    +profile.cik === 831001 &&
+    filing.accession === "0000831001-26-000056" &&
+    html.includes('href="c-20260930_d2.htm"')
+  )
+    html += await load(profile, {
+      ...filing,
+      url: filingDocUrl(profile.cik, filing.accession, "c-20260930_d2.htm"),
+    });
   if (
     +profile.cik === 1046179 &&
     !/each ADS represents (?:five(?: \(5\))?|5) common shares\b/i.test(
@@ -86,7 +133,11 @@ export async function supplement(profile: CompanyProfile, load?: typeof loadInli
     )
   )
     return;
-  return { filing, rows: readInline(html, profile.cik, concepts) };
+  return {
+    filing,
+    rows: readInline(html, profile.cik, concepts),
+    common: listsCommon(html, profile.cik, profile.ticker),
+  };
 }
 export function issuerDollars(data: Support | undefined, file: CompanyFactsFile) {
   if (!data || +file.cik !== 1046179 || data.filing.form !== "20-F") return;
@@ -174,7 +225,30 @@ export function attachSecurity(
   const prefix = kp + t + ".";
   const fy = fin.annual.at(-1);
   if (!fy) return;
-  if (cik === 19617 && t === "JPM" && /^60/.test(profile.sic ?? "")) {
+  fin.preferPayout = /^(60|6798|49)/.test(profile.sic ?? "");
+  if (d?.common && /^10-[QK]$/.test(d.filing.form)) fin.commonListing = true;
+  const pref = file.facts["us-gaap"] ?? {};
+  fin.bookEligible =
+    !!fy.equity &&
+    fy.equity > 0 &&
+    (profile.tickers?.length ?? 0) === 1 &&
+    !Object.entries(pref).some(
+      ([tag, v]) =>
+        /^(?:PreferredStockValue|PreferredStockSharesOutstanding|RedeemablePreferredStockCarryingAmount|TemporaryEquityCarryingAmount)/.test(
+          tag,
+        ) && Object.values(v.units).some((a) => a.some((p) => p.end === fy.periodEnd && p.val > 0)),
+    );
+  // Insurers with a single common listing and explicitly zero preferred
+  // shares can use parent book value without modelling industrial cash flow.
+  if (
+    /^63/.test(profile.sic ?? "") &&
+    fin.bookEligible &&
+    pref.PreferredStockSharesOutstanding?.units.shares?.some(
+      (p) => p.form === "10-K" && p.end === fy.periodEnd && p.val === 0,
+    )
+  )
+    fin.security = "insurance";
+  if (!kp && !fin.staleAnnual && !fin.referenceOnly && file.facts["us-gaap"]) {
     const dividend = annualSeries(file, "dividendPerShare", profile.cik).get(fy.fy);
     if (
       dividend &&
@@ -201,9 +275,9 @@ export function attachSecurity(
         },
         "FY" + fy.fy,
       );
-      fin.security = "bank";
+      if (cik === 19617 && t === "JPM" && /^60/.test(profile.sic ?? "")) fin.security = "bank";
     }
-    return;
+    if (fin.security === "bank") return;
   }
   if (!d) return;
   if (cik === 1046179 && t === "TSM" && d.filing.form === "20-F" && d.filing.reportDate === fy.periodEnd) {
@@ -320,7 +394,97 @@ export function attachSecurity(
   );
 }
 
+// Company Facts omits dimensioned class data. Use a single reported amount
+// for the matching class on the 10-K cover. Never combine class EPS figures.
+export async function attachClassAmounts(
+  profile: CompanyProfile,
+  fin: Financials,
+  store: FactStore,
+  load?: typeof loadInline,
+) {
+  const fy = fin.annual.at(-1);
+  if (
+    !load ||
+    !fy ||
+    fin.staleAnnual ||
+    fin.security ||
+    fy.epsDiluted !== undefined ||
+    !fy.periodStart ||
+    !profile.tickers?.includes(profile.ticker) ||
+    fin.warnings.some((w) => w.startsWith("Review epsDiluted ending " + fy.periodEnd))
+  )
+    return;
+  const filing = profile.filings.find((f) => f.form === "10-K" && f.reportDate === fy.periodEnd);
+  if (!filing) return;
+  const html = await load(profile, filing);
+  const title = commonTitle(html, profile.cik, profile.ticker);
+  if (!title) return;
+  const letter = title.match(/\bClass\s+([A-Z])\b/i)?.[1].toUpperCase();
+  const member = letter
+    ? "us-gaap:CommonClass" + letter + "Member"
+    : /^common stock\b/i.test(title)
+      ? "us-gaap:CommonStockMember"
+      : undefined;
+  if (!member) return;
+  const eps = "us-gaap:EarningsPerShareDiluted",
+    declared = "us-gaap:CommonStockDividendsPerShareDeclared",
+    paid = "us-gaap:CommonStockDividendsPerShareCashPaid";
+  const rows = readInline(html, profile.cik, new Set([eps, declared, paid]));
+  const d = { filing, rows },
+    period = "FY" + fy.fy;
+  const amount = (tag: string, m = member) => {
+    const x = reported(rows, tag, fy.periodEnd, "USD/shares", true, m);
+    if (x?.start === fy.periodStart) return x;
+  };
+  const e = amount(eps);
+  if (e) {
+    const f = store.add(
+      profile.ticker + ".epsDiluted." + period,
+      "Diluted EPS · " + title,
+      e.value,
+      "USD/share",
+      source(d, e),
+      period,
+    );
+    fy.epsDiluted = e.value;
+    fy.factIds.epsDiluted = f.id;
+    fin.commonListing = true;
+  }
+  if (fin.dividend) return;
+  // Ares groups its Class A and non-voting common stock in one disclosure.
+  const cls =
+    +profile.cik === 1176948 && profile.ticker === "ARES" && letter === "A"
+      ? "ares:ClassACommonStockAndNonVotingCommonStockMember"
+      : member;
+  const dividend = amount(declared, cls) ?? amount(paid, cls);
+  if (dividend && dividend.value > 0) {
+    fin.dividend = store.add(
+      profile.ticker + ".dividend." + period,
+      "Common dividends " + (dividend.concept === paid ? "paid" : "declared") + " per share · " + title,
+      dividend.value,
+      "USD/share",
+      source(d, dividend),
+      period,
+    );
+    fin.commonListing = true;
+  }
+}
+
 export function predecessorFiling(file: CompanyFactsFile): FilingRef | undefined {
+  if (+file.cik === 2134688) {
+    const old = file.facts["us-gaap"]?.Assets?.units.USD.filter(
+      (p) => p.form === "10-K" && p.sourceCik === "0000096021",
+    ).sort((a, b) => b.end.localeCompare(a.end))[0];
+    if (old)
+      return {
+        form: old.form,
+        reportDate: old.end,
+        filed: old.filed,
+        accession: old.accn,
+        url: filingIndexUrl("96021", old.accn),
+        description: "Sysco Corporation · historical statements before the December 2026 merger",
+      };
+  }
   const point = file.facts["us-gaap"]?.Revenues?.units.USD?.find(
     (p) =>
       p.sourceCik === "0000034088" && p.form === "10-K" && p.end === "2025-12-31" && p.start === "2025-01-01",

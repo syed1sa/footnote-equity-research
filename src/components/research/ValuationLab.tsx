@@ -221,7 +221,7 @@ export function ValuationLab({
   );
 }
 
-export function BookLab({
+export function MultipleLab({
   v,
   multiple,
   setMultiple,
@@ -233,21 +233,25 @@ export function BookLab({
   onCite: (id: string) => void;
 }) {
   const current = v.price / v.base;
+  const pe = v.kind === "earnings";
+  const ceiling = pe ? Math.min(10000, Math.max(40, Math.ceil(current * 2), multiple)) : 8;
+  const reset = pe ? Math.max(0.1, Math.min(10000, current)) : 1;
   return (
     <section id="valuation" className="card p-5">
-      <h2 className="text-xl font-semibold">Valuation lab · Price to book</h2>
-      <p className="mt-2 text-sm text-ink-700">{modelBasis.book}</p>
+      <h2 className="text-xl font-semibold">Valuation lab · {modelNames[v.kind]}</h2>
+      <p className="mt-2 text-sm text-ink-700">{modelBasis[v.kind]}</p>
       <div className="my-5 grid gap-5 md:grid-cols-2">
         <div>
           <label className="block text-sm font-medium">
-            Book multiple <span className="float-right">{multiple.toFixed(2)}×</span>
+            {pe ? "Earnings multiple" : "Book multiple"}{" "}
+            <span className="float-right">{multiple.toFixed(2)}×</span>
             <input
               type="range"
               min="0.1"
-              max="8"
+              max={ceiling}
               step="any"
               value={multiple}
-              aria-label="Book multiple"
+              aria-label={pe ? "Earnings multiple" : "Book multiple"}
               aria-valuetext={multiple.toFixed(2) + " times"}
               className="mt-2 block h-8 w-full accent-accent-600"
               onChange={(e) => setMultiple(Number(e.target.value))}
@@ -256,13 +260,13 @@ export function BookLab({
           <div className="mt-3 flex flex-wrap gap-2">
             <button
               className="btn"
-              disabled={current < 0.1 || current > 8}
+              disabled={current < 0.1 || current > ceiling}
               onClick={() => setMultiple(current)}
             >
               Market multiple {current.toFixed(2)}×
             </button>
-            <button className="btn" onClick={() => setMultiple(1)}>
-              Reset to book
+            <button className="btn" onClick={() => setMultiple(reset)}>
+              {pe ? "Reset to close" : "Reset to book"}
             </button>
           </div>
         </div>
@@ -271,12 +275,14 @@ export function BookLab({
           <output data-testid="scenario-price" className="text-3xl font-semibold">
             {perShare(multiple * v.base)}
           </output>
-          <p className="mt-1 text-sm text-ink-700">Parent equity per share × selected multiple</p>
+          <p className="mt-1 text-sm text-ink-700">
+            {pe ? "Annual diluted EPS" : "Parent equity per share"} × selected multiple
+          </p>
         </div>
       </div>
       <div className="flex flex-wrap gap-3 text-sm">
         <button className="btn" onClick={() => onCite(v.factIds.base)}>
-          FY{v.fy} book per share {perShare(v.base)} · {v.factIds.base}
+          FY{v.fy} {pe ? "diluted EPS" : "book per share"} {perShare(v.base)} · {v.factIds.base}
         </button>
         <button className="btn" onClick={() => onCite(v.factIds.price)}>
           Close {v.priceDate} · {perShare(v.price)} · {v.factIds.price}

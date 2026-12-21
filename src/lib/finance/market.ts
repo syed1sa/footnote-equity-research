@@ -115,6 +115,7 @@ export function computeMarketFacts(
   const cur = fin.annual.at(-1);
   if (
     !cur ||
+    fin.staleAnnual ||
     daysBetween(cur.periodEnd, last.date) > 465 ||
     cur.periodEnd > last.date ||
     [fin.latestBalance?.end, fin.ttm.revenue?.source.end, fin.ttm.netIncome?.source.end].some(
@@ -122,6 +123,32 @@ export function computeMarketFacts(
     )
   )
     return warn("Annual data and quote dates are incompatible.");
+  // A filed per-share amount can support a direct scenario without an
+  // aggregate share count. Do not use it after a possible stock split.
+  const plainListing =
+    profile.tickers?.length === 1 &&
+    profile.tickers[0] === profile.ticker &&
+    !/\b(?:ADR|ADS|depositary|depository|warrant|preferred|class [a-z])\b/i.test(profile.name);
+  // A former foreign filer may have moved to US GAAP. The current
+  // annual form controls the basis, regardless of older 20-F filings.
+  const annualForm = profile.filings.find((f) => ["10-K", "10-KT", "20-F", "40-F"].includes(f.form));
+  const supportedExchange = ["nasdaq", "nyse", "nyse american", "cboe"].includes(
+    profile.exchange?.toLowerCase() ?? "",
+  );
+  const domestic =
+    !!profile.sic &&
+    supportedExchange &&
+    annualForm?.form === "10-K" &&
+    annualForm.reportDate === cur.periodEnd;
+  if (domestic && splits.some((d) => d > cur.periodEnd))
+    warn(
+      "The price feed flags a split or distribution after the annual statement. Annual per-share amounts cannot be compared to this close without a verified adjustment.",
+    );
+  fin.perShareEligible =
+    domestic &&
+    (plainListing || (!!fin.commonListing && !!profile.tickers?.includes(profile.ticker))) &&
+    !splits.some((d) => d > cur.periodEnd) &&
+    !pts.some((p, i) => i > 0 && p.date > cur.periodEnd && Math.abs(p.close / pts[i - 1].close - 1) > 0.45);
   if (
     !shares ||
     !isNum(shares.value) ||
@@ -133,18 +160,18 @@ export function computeMarketFacts(
     pts.some((p, i) => i > 0 && p.date > shareDate && Math.abs(p.close / pts[i - 1].close - 1) > 0.45)
   )
     return warn(
-      "Share count missing, ambiguous, stale or affected by a possible split. Per-share valuation withheld.",
+      "Share count missing, ambiguous, stale or affected by a possible split. Market capitalisation withheld.",
     );
   if (
     (!fin.security && (profile.tickers?.length ?? 0) > 1) ||
     (profile.tickers?.length && !profile.tickers.includes(profile.ticker)) ||
     (!fin.security && /\b(?:ADR|ADS|depositary|depository|class [a-z])\b/i.test(profile.name)) ||
-    (fin.security !== "ads" && profile.filings.some((f) => /^(20-F|40-F)$/.test(f.form))) ||
+    (fin.security !== "ads" && !!annualForm && /^(20-F|40-F|10-KT)$/.test(annualForm.form)) ||
     !profile.sic ||
     (/^6/.test(profile.sic) && fin.security !== "bank" && fin.security !== "insurance") ||
-    !["nasdaq", "nyse", "nyse american"].includes(profile.exchange?.toLowerCase() ?? "")
+    !supportedExchange
   )
-    return warn("Unsupported sector, listing, share class or reporting basis. Statement data only.");
+    return warn("Market capitalisation withheld for this sector, listing, share class or reporting basis.");
   if (fin.security === "ads") {
     fin.adsPriceEligible = shareDate === cur.periodEnd;
     return m;

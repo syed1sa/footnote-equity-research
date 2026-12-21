@@ -76,6 +76,8 @@ export interface AnnualRow {
   grossProfit?: number;
   operatingIncome?: number;
   netIncome?: number;
+  consolidatedProfit?: number;
+  basicIncome?: number;
   epsDiluted?: number;
   operatingCashFlow?: number;
   capex?: number;
@@ -212,6 +214,7 @@ export interface ResearchReport {
   valuation?: import("./finance/valuation").ValuationInputs;
   equityModel?: import("./finance/equity").EquityModel;
   bookMultiple?: number;
+  earningsMultiple?: number;
   /** Piotroski tests and accruals for the latest year. */
   quality?: import("./finance/quality").QualityResult;
 }

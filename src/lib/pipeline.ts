@@ -5,8 +5,10 @@ import {
   predecessorFiling,
   supplement,
   withPredecessor,
+  attachClassAmounts,
 } from "./sec/supplement";
 import { resolveDebt } from "./sec/presented-debt";
+import { annualExhibit } from "./sec/annual-exhibit";
 import { loadInline } from "./sec/inline";
 import { checkNote } from "./checker";
 import { FactStore } from "./facts";
@@ -152,25 +154,67 @@ export async function runResearch(
         if (+input.cik !== +profile.cik)
           throw new PipelineError("Issuer identity did not match the statement file.");
         const facts =
-          issuerDollars(doc, input) ?? (await withPredecessor(profile.ticker, input, src.loadCompanyFacts));
+          issuerDollars(doc, input) ??
+          (await withPredecessor(
+            profile.ticker,
+            await annualExhibit(profile, input, src.loadInline).catch(() => input),
+            src.loadCompanyFacts,
+          ));
         const predecessor = predecessorFiling(facts);
         if (predecessor) {
           filings.push({ ...predecessor, id: "S" + (filings.length + 1) });
           warnings.push(
-            "XOM became a successor filer in July 2026. Prior periods link to Exxon Mobil Corporation’s filings under CIK 34088.",
+            profile.ticker === "SYY"
+              ? "Sysco Holdings became the successor issuer in December 2026. The historical figures belong to Sysco Corporation before the merger. No successor valuation is inferred."
+              : "XOM became a successor filer in July 2026. Prior periods link to Exxon Mobil Corporation’s filings under CIK 34088.",
           );
         }
         if (Number(facts.cik) !== Number(profile.cik))
           throw new PipelineError("Issuer identity did not match the statement file.");
         const usd = hasUsdFinancials(facts);
-        const quarterEnd = usd ? interimEnd(facts) : undefined;
+        const successorPeriod =
+          +profile.cik === 2041610 &&
+          profile.filings.find((f) => f.form === "10-K")?.reportDate === "2025-12-31";
+        const quarterEnd = usd
+          ? successorPeriod
+            ? profile.filings.find((f) => f.form === "10-Q")?.reportDate
+            : interimEnd(facts)
+          : undefined;
         if (quarterEnd || !usd) {
           const raw = referenceOnly(facts, profile.ticker, profile.cik, store, quarterEnd);
+          if (successorPeriod)
+            raw.warnings = [
+              "Skydance’s 2025 annual filing covers a partial successor period. Showing the latest quarter ended " +
+                quarterEnd +
+                " without combining it with the predecessor.",
+            ];
           if (!store.all().length) throw new PipelineError("This issuer has no supported statement tags.");
           return raw;
         }
-        const fin = buildFinancials(facts, profile.ticker, profile.cik, store, { document: doc });
+        const fin = buildFinancials(facts, profile.ticker, profile.cik, store, {
+          document: doc,
+          sic: profile.sic,
+        });
+        const annual = profile.filings.find((f) => ["10-K", "10-KT", "20-F", "40-F"].includes(f.form));
+        if (annual?.reportDate && fin.annual.at(-1) && annual.reportDate > fin.annual.at(-1)!.periodEnd) {
+          fin.staleAnnual = true;
+          fin.warnings.push(
+            (annual.form === "10-KT"
+              ? "The fiscal transition period ends "
+              : "The latest annual filing ends ") +
+              annual.reportDate +
+              ". The available statements are older. Valuation is withheld.",
+          );
+        }
+        if (+profile.cik === 21076 && fin.annual.at(-1)?.periodEnd === "2026-06-30")
+          fin.warnings.push(
+            "Clorox’s FY2026 statements come from the separately filed financial exhibit in the same 10-K.",
+          );
+        if (+profile.cik === 2134688 && predecessor) fin.staleAnnual = true;
         attachSecurity(profile, facts, fin, store, doc);
+        await attachClassAmounts(profile, fin, store, src.loadInline).catch(() =>
+          fin.warnings.push("Additional class-specific filing amounts could not be verified."),
+        );
         resolveDebt(facts, fin, store, profile.ticker, doc);
         if (!fin.annual.length)
           throw new PipelineError("No annual financial statements were found in the XBRL data.");
@@ -211,7 +255,39 @@ export async function runResearch(
   // daily bar alone never substitutes for an actual session observation.
   const snapshot = priceData?.session;
   const quote = snapshot && (!intraday || snapshot.time > intraday.time) ? snapshot : intraday;
-  if (quote && !fin.referenceOnly) {
+  // A separately sourced common USD quote can still be shown alongside
+  // an interim-only filing. Never pass that snapshot to a valuation.
+  const last = priceData?.points.at(-1);
+  const interimMarket = !!(
+    fin.interimEnd &&
+    profile.tickers?.includes(profile.ticker) &&
+    priceData?.currency === "USD" &&
+    priceData.basis === "raw" &&
+    last &&
+    last.date >= fin.interimEnd &&
+    store
+      .all()
+      .some(
+        (f) =>
+          f.source.form === "10-Q" && f.source.end === fin.interimEnd && String(f.value).startsWith("USD "),
+      )
+  );
+  if (interimMarket && last && priceData)
+    store.add(
+      profile.ticker + ".price.last",
+      "Last closing price",
+      last.close,
+      "USD/share",
+      {
+        kind: "market-data",
+        provider: priceData.provider,
+        url: priceData.url,
+        end: last.date,
+        title: "USD close on " + last.date,
+      },
+      "close on " + last.date,
+    );
+  if (quote && (!fin.referenceOnly || interimMarket)) {
     const at = quote.time.slice(0, 16).replace("T", " ") + " UTC";
     store.add(
       profile.ticker + ".price.session",
@@ -249,9 +325,20 @@ export async function runResearch(
       const m = computeMarketFacts(store, profile, fin, priceData);
       valuation = computeValuation(store, profile.ticker, fin, m);
       if (!valuation.inputs) equityModel = buildEquityModel(store, profile.ticker, fin, m);
+      if (!equityModel && !valuation.inputs && !fin.staleAnnual && m.lastClose)
+        fin.warnings.push(
+          "Valuation requires comparable per-share earnings or dividends, or verified common shares and a supported cash-flow or book-value basis. None passed all checks.",
+        );
       warnings.push(...fin.warnings);
-      if (fin.security !== "bank" && fin.security !== "insurance")
-        quality = computeQuality(store, profile.ticker, fin.annual);
+      if (
+        /^(60|61|62|63|67)/.test(profile.sic ?? "") ||
+        fin.security === "bank" ||
+        fin.security === "insurance"
+      )
+        warnings.push(
+          "The industrial quality checklist is omitted for this financial or investment business.",
+        );
+      else quality = computeQuality(store, profile.ticker, fin.annual);
       const g = valuation.facts.impliedGrowth;
       if (g)
         log(
@@ -306,6 +393,14 @@ export async function runResearch(
   addPeerMedians(store, profile.ticker, peers, fin, market);
   const lastRow = fin.annual[fin.annual.length - 1];
   if (!fin.referenceOnly) {
+    if (lastRow?.consolidatedProfit !== undefined || lastRow?.basicIncome !== undefined)
+      warnings.push(
+        "The latest filing provides a different profit measure. It is shown separately and excluded from parent net margins.",
+      );
+    if (+profile.cik === 1841666 && lastRow?.periodEnd === "2025-12-31" && lastRow.revenue !== undefined)
+      warnings.push("APA’s annual top line includes revenues and other income.");
+    if (+profile.cik === 906107 && lastRow?.revenue !== undefined)
+      warnings.push("Vivmark’s top line is rental income from operating leases.");
     const missing = Object.entries({
       revenue: lastRow?.revenue,
       "net income": lastRow?.netIncome,
@@ -432,8 +527,8 @@ export async function runResearch(
     annual: fin.annual,
     quarters: fin.quarterRows,
     prices:
-      !fin.referenceOnly && priceData?.currency === "USD" && priceData.basis === "raw"
-        ? priceData.points.slice(-800)
+      (!fin.referenceOnly || interimMarket) && priceData?.currency === "USD" && priceData.basis === "raw"
+        ? priceData.points.slice(interimMarket ? -1 : -800)
         : [],
     news: newsItems,
     peers: fin.referenceOnly ? [] : [subject, ...peers],
@@ -551,7 +646,7 @@ export function addPeerMedians(
 }
 
 function pickFilings(profile: CompanyProfile) {
-  const want = ["10-K", "20-F", "40-F", "10-Q", "8-K"];
+  const want = ["10-K", "10-KT", "20-F", "40-F", "10-Q", "8-K", "8-K12B"];
   const picked = [];
   for (const form of want) {
     const n = form === "8-K" ? 3 : 1;
@@ -621,6 +716,7 @@ async function buildPeers(
         if (!hasUsdFinancials(facts)) throw Error("Unsupported peer data");
         const fin = buildFinancials(facts, e.ticker, e.cik, store, {
           document: doc,
+          sic: peerProfile.sic,
           years: 3,
           keyPrefix: "peer:",
           quarterly: true,

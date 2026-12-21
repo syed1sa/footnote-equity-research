@@ -4,7 +4,7 @@ import type { Financials } from "./statements";
 import type { MarketFacts } from "../writer/context";
 import { impliedGrowth } from "./valuation";
 
-export type EquityKind = "cash" | "ads" | "dividend" | "book";
+export type EquityKind = "cash" | "ads" | "dividend" | "book" | "earnings";
 export interface EquityModel {
   kind: EquityKind;
   fy: number;
@@ -20,12 +20,15 @@ export const modelNames = {
   ads: "Cash flow per ADS",
   dividend: "Dividend discount model",
   book: "Price to book",
+  earnings: "Price to earnings",
 };
 export const modelBasis = {
-  cash: "Operating cash flow less capital expenditure per share. Assumes flat net borrowing, with cash interest already reflected in operations. No enterprise-to-equity adjustment.",
+  cash: "Operating cash flow less capital expenditure per share. Assumes flat net borrowing, with cash interest already reflected in operations. No enterprise-to-equity adjustment. Consolidated cash flow can include amounts attributable to other owners.",
   ads: "Issuer-translated USD operating cash flow less capital expenditure and financing interest, per year-end ADS. Assumes flat net borrowing and a constant translation rate.",
   dividend:
-    "Annual common dividends declared per share. Assumes the bank can sustain the selected payout path and meet future capital requirements.",
+    "Reported annual common dividends per share. The linked filing identifies declared or paid amounts. The scenario assumes sustainable payouts and adequate capital. A cut or special dividend can materially change the result.",
+  earnings:
+    "Annual diluted earnings per share × selected P/E multiple. EPS uses the reported amount or same-filing diluted income and weighted shares. The market multiple reproduces the closing price. One-time items can distort earnings.",
   book: "Parent book equity per equivalent share. A user-selected multiple reflects possible premiums or discounts to book. It excludes unrecognised changes in business value.",
 };
 
@@ -39,29 +42,55 @@ export function buildEquityModel(store: FactStore, ticker: string, fin: Financia
     !price.source.end ||
     typeof price.value !== "number" ||
     price.value <= 0 ||
-    !(m.marketCap || fin.adsPriceEligible) ||
-    !shares ||
-    typeof shares.value !== "number" ||
-    shares.value <= 0
+    fin.staleAnnual
   )
     return;
-  const kind: EquityKind =
-    fin.security === "bank"
-      ? "dividend"
-      : fin.security === "insurance"
-        ? "book"
-        : fin.security === "ads"
-          ? "ads"
-          : "cash";
   const get = (id?: string) => (id ? store.get(id) : undefined);
   const period = "FY" + cur.fy;
   const inputs: Fact[] = [];
+  const hasShares = !!shares && typeof shares.value === "number" && shares.value > 0;
+  const canScale = !!m.marketCap && hasShares;
+  const eps = get(cur.factIds.epsDiluted);
+  const canUseEPS =
+    fin.perShareEligible &&
+    eps &&
+    (eps.source.concept === "us-gaap:EarningsPerShareDiluted" || eps.source.kind === "computed") &&
+    eps.source.end === cur.periodEnd &&
+    eps.source.start === cur.periodStart &&
+    eps.unit === "USD/share" &&
+    typeof eps.value === "number" &&
+    eps.value > 0;
+  const canUseDividend =
+    fin.perShareEligible && fin.dividend && typeof fin.dividend.value === "number" && fin.dividend.value > 0;
+  let kind: EquityKind;
+  if (fin.security === "ads" && fin.adsPriceEligible) kind = "ads";
+  else if (fin.security === "insurance" && canScale) kind = "book";
+  else if (fin.security === "bank" && canUseDividend) kind = "dividend";
+  else if (
+    canScale &&
+    !fin.security?.match(/^(bank|insurance)$/) &&
+    typeof cur.freeCashFlow === "number" &&
+    cur.freeCashFlow > 0 &&
+    typeof cur.capex === "number" &&
+    cur.capex >= 0 &&
+    get(cur.factIds.operatingCashFlow)?.source.concept?.startsWith("us-gaap:")
+  )
+    kind = "cash";
+  else if (canUseDividend && (fin.preferPayout || !canUseEPS)) kind = "dividend";
+  else if (canUseEPS) kind = "earnings";
+  else if (canScale && fin.bookEligible) kind = "book";
+  else return;
   let base: number;
-  if (kind === "dividend") {
+  if (kind === "earnings") {
+    if (!eps || typeof eps.value !== "number") return;
+    inputs.push(eps);
+    base = eps.value;
+  } else if (kind === "dividend") {
     if (!fin.dividend || typeof fin.dividend.value !== "number") return;
     inputs.push(fin.dividend);
     base = fin.dividend.value;
   } else {
+    if (!shares || typeof shares.value !== "number" || shares.value <= 0) return;
     const f = get(kind === "book" ? cur.factIds.equity : cur.factIds.freeCashFlow);
     if (!f || typeof f.value !== "number") return;
     if (kind === "cash" && !get(cur.factIds.operatingCashFlow)?.source.concept?.startsWith("us-gaap:"))
@@ -93,8 +122,19 @@ export function buildEquityModel(store: FactStore, ticker: string, fin: Financia
     inputs,
     period,
   )!;
-  const growth = kind === "book" ? undefined : impliedGrowth(base, price.value, EQUITY_RATES);
-  if (kind === "book")
+  const growth =
+    kind === "book" || kind === "earnings" ? undefined : impliedGrowth(base, price.value, EQUITY_RATES);
+  if (kind === "earnings")
+    store.addComputed(
+      key + "pe",
+      "Price to annual diluted earnings",
+      price.value / base,
+      "x",
+      "Close / reported diluted EPS",
+      [price, basis],
+      period,
+    );
+  else if (kind === "book")
     store.addComputed(
       key + "pb",
       "Price to book",
@@ -148,19 +188,63 @@ export function validEquity(
     price.source.end !== v.priceDate ||
     price.source.kind !== "market-data" ||
     cur.periodEnd > v.priceDate ||
-    v.impliedGrowth !== (v.kind === "book" ? undefined : impliedGrowth(v.base, v.price, EQUITY_RATES))
+    v.impliedGrowth !==
+      (v.kind === "book" || v.kind === "earnings" ? undefined : impliedGrowth(v.base, v.price, EQUITY_RATES))
   )
     return false;
   const inputs = (basis.source.inputs ?? []).map((id) => seen.get(id));
   const first = inputs[0],
     shares = inputs.at(-1);
   if (!first || typeof first.value !== "number") return false;
+  if (v.kind === "earnings") {
+    let supported =
+      first.source.kind === "sec-xbrl" && first.source.concept === "us-gaap:EarningsPerShareDiluted";
+    if (first.source.kind === "computed" && first.source.inputs?.length === 2) {
+      const [income, weight] = first.source.inputs.map((id) => seen.get(id));
+      supported =
+        !!income &&
+        !!weight &&
+        income.source.concept === "us-gaap:NetIncomeLossAvailableToCommonStockholdersDiluted" &&
+        income.unit === "USD" &&
+        weight.source.concept === "us-gaap:WeightedAverageNumberOfDilutedSharesOutstanding" &&
+        weight.unit === "shares" &&
+        weight.id === cur.factIds.dilutedShares &&
+        !!income.source.accession &&
+        income.source.accession === weight.source.accession &&
+        [income, weight].every(
+          (f) =>
+            f.source.kind === "sec-xbrl" &&
+            f.source.start === cur.periodStart &&
+            f.source.end === cur.periodEnd,
+        ) &&
+        typeof income.value === "number" &&
+        typeof weight.value === "number" &&
+        weight.value > 0 &&
+        income.value / weight.value === first.value;
+    }
+    return (
+      inputs.length === 1 &&
+      first.id === cur.factIds.epsDiluted &&
+      first.value === v.base &&
+      first.value === cur.epsDiluted &&
+      supported &&
+      first.unit === "USD/share" &&
+      first.source.start === cur.periodStart &&
+      first.source.end === cur.periodEnd
+    );
+  }
   if (v.kind === "dividend")
     return (
       inputs.length === 1 &&
       first.key === ticker + ".dividend.FY" + cur.fy &&
       first.unit === "USD/share" &&
       first.value === v.base &&
+      first.source.kind === "sec-xbrl" &&
+      [
+        "us-gaap:CommonStockDividendsPerShareDeclared",
+        "us-gaap:CommonStockDividendsPerShareCashPaid",
+      ].includes(first.source.concept ?? "") &&
+      first.source.start === cur.periodStart &&
       first.source.end === cur.periodEnd
     );
   if (
@@ -174,7 +258,14 @@ export function validEquity(
   )
     return false;
   if (v.kind === "book")
-    return inputs.length === 2 && first.id === cur.factIds.equity && first.value / shares.value === v.base;
+    return (
+      inputs.length === 2 &&
+      first.id === cur.factIds.equity &&
+      first.unit === "USD" &&
+      first.source.end === cur.periodEnd &&
+      first.value === cur.equity &&
+      first.value / shares.value === v.base
+    );
   if (
     first.id !== cur.factIds.freeCashFlow ||
     cur.operatingCashFlow === undefined ||

@@ -28,6 +28,11 @@ export const CONCEPTS = {
     "ifrs-full:ProfitLossAttributableToOwnersOfParent",
     "ifrs-full:ProfitLoss",
   ],
+  consolidatedProfit: ["us-gaap:ProfitLoss"],
+  basicIncome: ["us-gaap:NetIncomeLossAvailableToCommonStockholdersBasic"],
+  outsideProfit: ["us-gaap:NetIncomeLossAttributableToNoncontrollingInterest"],
+  netInterest: ["us-gaap:InterestIncomeExpenseNet"],
+  nonInterest: ["us-gaap:NoninterestIncome"],
   dividendPerShare: ["us-gaap:CommonStockDividendsPerShareDeclared"],
   dilutedIncome: ["us-gaap:NetIncomeLossAvailableToCommonStockholdersDiluted"],
   epsDiluted: ["us-gaap:EarningsPerShareDiluted", "ifrs-full:DilutedEarningsLossPerShare"],
@@ -128,7 +133,7 @@ function unitsFor(item: LineItem): string[] {
 
 // fy describes the filing, including its comparative periods. Bind it only
 // to that filing's own year end. Never stamp comparative values with its FY.
-export function issuerCalendar(facts: CompanyFactsFile) {
+export function issuerCalendar(facts: CompanyFactsFile, warnings?: string[]) {
   const labels = new Map<string, number>();
   for (const c of [...CONCEPTS.revenue, ...CONCEPTS.netIncome, ...CONCEPTS.totalAssets]) {
     for (const p of pointsFor(facts, c, ["USD"])?.points ?? []) {
@@ -145,10 +150,33 @@ export function issuerCalendar(facts: CompanyFactsFile) {
         labels.set(p.end, +p.fy);
     }
   }
+  // Repeated FY identifiers must never collapse two distinct annual
+  // statements (e.g. Salesforce's consecutive January year ends).
+  const ends = [...labels.keys()].sort();
+  for (let i = 1; i < ends.length; i++) {
+    const prev = ends[i - 1],
+      current = ends[i],
+      span = daysBetween(prev, current);
+    if (span >= 340 && span <= 380 && labels.get(current)! <= labels.get(prev)!) {
+      labels.set(current, labels.get(prev)! + 1);
+      warnings?.push(
+        "Repeated fiscal year label. The period ending " +
+          current +
+          " is displayed as FY" +
+          labels.get(current) +
+          " to keep the two statements separate.",
+      );
+    }
+  }
   return labels;
 }
 
-function choose(item: LineItem, group: Observation[], warnings: string[]) {
+// For these issuers the filed face amount includes items outside sales
+// contracts, including negative adjustments. For Ares and NetApp the
+// Revenues tag instead refers to a subtotal or an earlier comparison.
+const faceRevenue = new Set([715957, 1047862, 936340, 922224, 107263]);
+const faceContract = new Set([1176948, 1002047]);
+function choose(item: LineItem, group: Observation[], warnings: string[], cik?: string) {
   // Totals may supersede historical aliases. Component amounts and
   // differently scoped earnings are not interchangeable with totals.
   const rank = (o: Observation) => (/GoodsNet|ContinuingOperations/.test(o.concept) ? 1 : 0);
@@ -157,17 +185,49 @@ function choose(item: LineItem, group: Observation[], warnings: string[]) {
   const separateSales = group.filter(
     (o) =>
       item === "revenue" &&
-      o.concept === "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax" &&
+      /^us-gaap:RevenueFromContractWithCustomer(?:Including|Excluding)AssessedTax$/.test(o.concept) &&
       group.some(
         (total) =>
           total.concept === "us-gaap:Revenues" &&
           total.accession === o.accession &&
           total.start === o.start &&
           total.end === o.end &&
-          total.value > o.value,
+          !faceContract.has(Number(cik)) &&
+          (total.value > o.value || faceRevenue.has(Number(cik))),
       ),
   );
+  // A consolidated cash-flow total includes discontinued activities.
+  // Prefer it only if the competing component is from the very same statement.
   const prefer = group
+    .filter(
+      (o) =>
+        !(
+          item === "revenue" &&
+          faceContract.has(Number(cik)) &&
+          o.concept === "us-gaap:Revenues" &&
+          group.some(
+            (x) =>
+              x.concept === "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax" &&
+              x.accession === o.accession &&
+              x.start === o.start &&
+              x.end === o.end,
+          )
+        ),
+    )
+    .filter(
+      (o) =>
+        !(
+          item === "operatingCashFlow" &&
+          o.concept === "us-gaap:NetCashProvidedByUsedInOperatingActivitiesContinuingOperations" &&
+          group.some(
+            (t) =>
+              t.concept === "us-gaap:NetCashProvidedByUsedInOperatingActivities" &&
+              t.start === o.start &&
+              t.end === o.end &&
+              t.accession === o.accession,
+          )
+        ),
+    )
     .filter(
       (o) =>
         !(
@@ -232,6 +292,7 @@ function toObservation(
     item,
     concept,
     value: p.val,
+    selection: p.selection,
     start: p.start,
     end: p.end,
     form: p.form,
@@ -256,6 +317,13 @@ export function annualSeries(
   const out = new Map<number, Observation>();
   const groups = new Map<number, Observation[]>();
   const concepts: string[] = [...CONCEPTS[item]];
+  if (item === "revenue") {
+    if (+facts.cik === 1841666) concepts.push("apa:RevenuesAndOther");
+    if (+facts.cik === 906107) concepts.push("us-gaap:OperatingLeaseLeaseIncome");
+    if ([886982, 895421, 1805284].includes(+facts.cik)) concepts.push("us-gaap:RevenuesNetOfInterestExpense");
+    if ([936340, 72903].includes(+facts.cik))
+      concepts.push("us-gaap:RegulatedAndUnregulatedOperatingRevenue");
+  }
   // The filed noncurrent line includes lease obligations for these
   // issuers. Do not use a broader debt tag as an enterprise bridge.
   if (item === "longTermDebt" && [21344, 27419, 34088, 2115436].includes(+facts.cik))
@@ -284,7 +352,38 @@ export function annualSeries(
     }
   }
   for (const [fy, group] of groups) {
-    const selected = choose(item, group, warnings);
+    // Present tax-exclusive sales when the matching excise-tax line
+    // reconciles both sales amounts in the same annual filing.
+    const candidates =
+      item !== "revenue"
+        ? group
+        : group.filter(
+            (o) =>
+              !(
+                o.concept === "us-gaap:RevenueFromContractWithCustomerIncludingAssessedTax" &&
+                group.some(
+                  (x) =>
+                    x.concept === "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax" &&
+                    x.start === o.start &&
+                    x.end === o.end &&
+                    x.accession === o.accession &&
+                    facts.facts["us-gaap"]?.ExciseAndSalesTaxes?.units.USD?.some(
+                      (p) =>
+                        p.accn === x.accession &&
+                        p.start === x.start &&
+                        p.end === x.end &&
+                        p.val > 0 &&
+                        p.val + x.value === o.value,
+                    ),
+                )
+              ),
+          );
+    const selected = choose(item, candidates, warnings, cik);
+    if (selected && candidates.length < group.length)
+      selected.selection =
+        "Net sales exclude excise and sales taxes reconciled in the annual filing. " +
+        (selected.selection ?? "");
+    if (selected?.concept === "apa:RevenuesAndOther") selected.includesOtherIncome = true;
     if (selected) out.set(fy, selected);
   }
   return out;
@@ -321,13 +420,27 @@ export function quarterlySeries(
       if (!Number.isFinite(p.val) || p.form === "10-KT") continue;
       const key = (d >= 80 && d <= 100 ? "Q" : d >= 260 && d <= 285 ? "M" : "") + p.end;
       if (!/^[QM]/.test(key)) continue;
+      // This annual statement attaches a quarterly context to its full
+      // revenue total. Fall back to FY minus 9M only if both are verified.
+      if (
+        item === "revenue" &&
+        +facts.cik === 202058 &&
+        p.accn === "0000202058-26-000015" &&
+        key.startsWith("Q")
+      ) {
+        if (!warnings.some((w) => w.startsWith("L3Harris")))
+          warnings.push(
+            "L3Harris tagged annual revenue as a quarter. Those quarterly tags were excluded. Annual product and service lines are checked against the total.",
+          );
+        continue;
+      }
       const list = groups.get(key) ?? [];
       list.push(toObservation(item, concept, found.unit, p, cik));
       groups.set(key, list);
     }
   }
   for (const [key, list] of groups) {
-    const obs = choose(item, list, warnings);
+    const obs = choose(item, list, warnings, cik);
     if (!obs) continue;
     if (key.startsWith("Q")) quarters.set(obs.end, { ...obs, label: "" });
     else nineMonths.set(obs.end, obs);
@@ -368,6 +481,15 @@ export function quarterlySeries(
     else if (prev && elapsed <= 375) q.label = `Q${Math.max(1, Math.round(elapsed / 91))} FY${prev[0] + 1}`;
     else q.label = "Quarter ended " + q.end;
   }
+  // A transition year can contain two different periods called Q1.
+  // Use their dates for both the display labels and the ledger keys.
+  const labels = new Set<string>(),
+    duplicate = new Set<string>();
+  for (const q of sorted) {
+    if (labels.has(q.label)) duplicate.add(q.label);
+    labels.add(q.label);
+  }
+  for (const q of sorted) if (duplicate.has(q.label)) q.label = "Quarter ended " + q.end;
   return sorted;
 }
 
@@ -446,10 +568,18 @@ export function filingBalance(facts: CompanyFactsFile, cik: string, annualEnd: s
  * provide a dated snapshot only. A missing annual metric is not enough. */
 export function interimEnd(file: CompanyFactsFile) {
   let end = "";
-  for (const item of Object.values(file.facts?.["us-gaap"] ?? {})) {
+  // A subsequent event (e.g. an October borrowing in a September
+  // 10-Q) must not move the statement date beyond the actual quarter.
+  const anchors = new Set(
+    [...CONCEPTS.totalAssets, ...CONCEPTS.netIncome, ...CONCEPTS.revenue, "us-gaap:ProfitLoss"].map(
+      (t) => t.split(":")[1],
+    ),
+  );
+  for (const [name, item] of Object.entries(file.facts?.["us-gaap"] ?? {})) {
     for (const row of item.units.USD ?? []) {
       if (ANNUAL_FORMS.has(row.form)) return;
-      if (QUARTER_FORMS.has(row.form) && row.end > end) end = row.end;
+      if (anchors.has(name) && QUARTER_FORMS.has(row.form) && row.end > end && row.end <= row.filed)
+        end = row.end;
     }
   }
   return end || undefined;
