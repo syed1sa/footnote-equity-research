@@ -10,6 +10,8 @@ import { listsCommon } from "@/lib/sec/inline";
 import { parseSubmissions } from "@/lib/sec/edgar";
 import { withPredecessor } from "@/lib/sec/supplement";
 import * as http from "@/lib/http";
+import { checkAccess } from "@/lib/guard";
+import * as coordination from "@/lib/coordination";
 import { loadNews } from "@/lib/news/news";
 
 const filed = () => acmeFacts();
@@ -256,6 +258,44 @@ describe("Headline outages", () => {
     vi.stubEnv("FINNHUB_API_KEY", "");
     const fetch = vi.spyOn(http, "fetchCached").mockRejectedValue(new http.HttpError(status, "example.test"));
     await loadNews("ACME", "Acme Inc.");
-    expect(fetch).toHaveBeenCalledTimes(status === 503 ? 2 : 1);
+    expect(fetch.mock.calls.filter(([url]) => url.startsWith("https://news.google.com/"))).toHaveLength(
+      status === 503 ? 2 : 1,
+    );
+    expect(
+      fetch.mock.calls.filter(([url]) => url.startsWith("https://feeds.finance.yahoo.com/")),
+    ).toHaveLength(1);
+  });
+  it("filters stale and unrelated stories from the secondary feed", async () => {
+    vi.stubEnv("FINNHUB_API_KEY", "");
+    const item = (title: string, ms: number) =>
+      `<item><title>${title}</title><pubDate>${new Date(ms).toUTCString()}</pubDate><link>https://example.com/article</link></item>`;
+    vi.spyOn(http, "fetchCached")
+      .mockRejectedValueOnce(new http.HttpError(403, "news.google.com"))
+      .mockResolvedValueOnce(
+        item("Unrelated syndicated story", Date.now()) +
+          item("Acme announces earnings", Date.now()) +
+          item("Stale ACME filing", 0),
+      );
+    const news = await loadNews("ACME", "Acme Inc.");
+    expect(news?.provider).toBe("Yahoo Finance");
+    expect(news?.items.map((i) => i.title)).toEqual(["Acme announces earnings"]);
+  });
+  it("charges research only after authentication and ticker validation", async () => {
+    vi.stubEnv("FOOTNOTE_LIVE", "true");
+    vi.stubEnv("ACCESS_CODE", "test-only");
+    vi.stubEnv("SEC_USER_AGENT", "dev@local.example");
+    vi.spyOn(coordination, "shared").mockReturnValue(true);
+    vi.spyOn(coordination, "sharedReady").mockReturnValue(true);
+    vi.spyOn(coordination, "recall").mockResolvedValue("research");
+    const spend = vi
+      .spyOn(coordination, "reserve")
+      .mockImplementation(async (bucket) => bucket.startsWith("rejected:"));
+    const req = new Request("https://example.test/api/research");
+    expect((await checkAccess(req))?.status).toBe(401);
+    const ok = new Request(req.url, { headers: { cookie: "footnote_session=" + "a".repeat(64) } });
+    expect((await checkAccess(ok, "report", Response.json({}, { status: 400 })))?.status).toBe(400);
+    expect(spend.mock.calls.every(([key]) => key.startsWith("rejected:"))).toBe(true);
+    expect((await checkAccess(ok))?.status).toBe(429);
+    expect(spend.mock.calls.filter(([key]) => key.startsWith("report:"))).toHaveLength(1);
   });
 });

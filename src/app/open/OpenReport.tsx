@@ -1,12 +1,19 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import dynamic from "next/dynamic";
 const ReportView = dynamic(() => import("@/components/research/ReportView").then((m) => m.ReportView));
 import type { ResearchReport } from "@/lib/types";
 
+const subscribe = () => () => {};
 /** Opens a report saved with the JSON button, without running the agents again. */
 export function OpenReport() {
+  // Do not offer a file picker until its local change handler is attached.
+  const ready = useSyncExternalStore(
+    subscribe,
+    () => true,
+    () => false,
+  );
   const [report, setReport] = useState<ResearchReport>();
   const [error, setError] = useState<string>();
 
@@ -31,8 +38,9 @@ export function OpenReport() {
           ledger. The original sources remain unconfirmed.
         </p>
         <label className="mt-6 inline-block w-full max-w-xs cursor-pointer rounded-lg bg-ink-900 px-5 py-2.5 text-sm font-medium text-white hover:bg-ink-800">
-          Choose a file
+          {ready ? "Choose a file" : "Preparing file reader…"}
           <input
+            disabled={!ready}
             type="file"
             accept="application/json,.json"
             className="mt-2 block w-full min-w-0 text-xs"

@@ -41,7 +41,11 @@ export function sameOrigin(req: Request) {
   const host = req.headers.get("host") ?? url.host;
   return origin === url.protocol + "//" + host;
 }
-export async function checkAccess(req: Request, kind: "demo" | "search" | "session" | "report" = "report") {
+export async function checkAccess(
+  req: Request,
+  kind: "demo" | "search" | "session" | "report" = "report",
+  inputError?: Response,
+) {
   if (!sameOrigin(req)) return Response.json({ error: "Open Footnote directly." }, { status: 403 });
   if (kind !== "demo" && !configured())
     return Response.json(
@@ -53,6 +57,18 @@ export async function checkAccess(req: Request, kind: "demo" | "search" | "sessi
       process.env.TRUST_PROXY === "true"
         ? (req.headers.get("x-forwarded-for") ?? "local").split(",")[0].trim().slice(0, 64)
         : "local";
+    // Charge rejected calls to a separate bucket. Both paths still
+    // require the coordinator, and the normal limits remain in force.
+    if (kind === "report" || kind === "search") {
+      const denied = (await authenticated(req))
+        ? inputError
+        : Response.json({ error: "Sign in for live access." }, { status: 401 });
+      if (denied) {
+        if (!(await reserve("rejected:" + client, 120, 3600000)))
+          return Response.json({ error: "Too many invalid requests. Try again later." }, { status: 429 });
+        return denied;
+      }
+    }
     const limit =
       kind === "report"
         ? Number(process.env.RATE_LIMIT_PER_HOUR ?? 20)
@@ -63,8 +79,6 @@ export async function checkAccess(req: Request, kind: "demo" | "search" | "sessi
             : 240;
     if (!(await reserve(kind + ":" + client, limit, 3600000)))
       return Response.json({ error: "Request limit reached. Try again later." }, { status: 429 });
-    if (["report", "search"].includes(kind) && !(await authenticated(req)))
-      return Response.json({ error: "Sign in for live access." }, { status: 401 });
     return null;
   } catch {
     return Response.json({ error: "Live access is temporarily unavailable." }, { status: 503 });

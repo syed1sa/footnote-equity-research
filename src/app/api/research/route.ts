@@ -10,10 +10,12 @@ export async function POST(req: Request) {
   const payload = await req.json().catch(() => null);
   const demo = payload?.demo === true,
     query = String(payload?.query ?? "").trim();
-  const gate = await checkAccess(req, demo ? "demo" : "report");
+  const inputError =
+    !demo && !/^[A-Za-z0-9.-]{1,12}$/.test(query)
+      ? Response.json({ error: "Select an exact ticker." }, { status: 400 })
+      : undefined;
+  const gate = await checkAccess(req, demo ? "demo" : "report", inputError);
   if (gate) return gate;
-  if (!demo && !/^[A-Za-z0-9.-]{1,12}$/.test(query))
-    return Response.json({ error: "Select an exact ticker." }, { status: 400 });
   const free =
     !demo &&
     payload?.ai === true &&

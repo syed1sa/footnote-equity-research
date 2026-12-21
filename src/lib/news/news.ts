@@ -123,5 +123,49 @@ export async function loadNews(ticker: string, companyName: string): Promise<New
       searches[1] = searches[0];
     }
   }
+  // The ticker feed is independent of the text search. It also includes
+  // unrelated syndicated stories, so require an issuer or symbol match.
+  if (runSignal()?.aborted) return;
+  try {
+    const symbol = encodeURIComponent(ticker.toUpperCase().replace(".", "-"));
+    const xml = await fetchCached<string>(
+      `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${symbol}&region=US&lang=en-US`,
+      { as: "text", revalidate: 1800, timeoutMs: 9000 },
+    );
+    const words = (v: string) =>
+      v
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter(Boolean);
+    const name = words(shortName).find(
+      (w) =>
+        w.length >= 4 &&
+        ![
+          "international",
+          "financial",
+          "capital",
+          "global",
+          "american",
+          "united",
+          "limited",
+          "companies",
+        ].includes(w),
+    );
+    const items = dedupeNews(parseRss(xml, 40))
+      .filter((x) => {
+        const terms = words(x.title);
+        const age = Date.now() - Date.parse(x.published);
+        return (
+          /^https:\/\//.test(x.url) &&
+          age >= 0 &&
+          age <= 30 * 86400000 &&
+          ((name && terms.includes(name)) || (ticker.length >= 3 && terms.includes(ticker.toLowerCase())))
+        );
+      })
+      .map((x) => (x.publisher === "Unknown" ? { ...x, publisher: "Yahoo Finance feed" } : x));
+    if (items.length) return { provider: "Yahoo Finance", items: items.slice(0, 25) };
+  } catch {
+    // A news outage must not interrupt filings or financial analysis.
+  }
   return undefined;
 }
