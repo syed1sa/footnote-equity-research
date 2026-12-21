@@ -255,11 +255,26 @@ export function annualSeries(
 ): Map<number, Observation> {
   const out = new Map<number, Observation>();
   const groups = new Map<number, Observation[]>();
-  for (const concept of CONCEPTS[item]) {
+  const concepts: string[] = [...CONCEPTS[item]];
+  // The filed noncurrent line includes lease obligations for these
+  // issuers. Do not use a broader debt tag as an enterprise bridge.
+  if (item === "longTermDebt" && [21344, 27419, 34088, 2115436].includes(+facts.cik))
+    concepts.push("us-gaap:LongTermDebtAndCapitalLeaseObligations");
+  if (item === "cash" && +facts.cik === 27419)
+    concepts.push("us-gaap:CashCashEquivalentsAndShortTermInvestments");
+  for (const concept of concepts) {
     const found = pointsFor(facts, concept, unitsFor(item));
     if (!found) continue;
     for (const p of found.points) {
       if (!ANNUAL_FORMS.has(p.form) || p.form === "10-KT" || !Number.isFinite(p.val)) continue;
+      if (concept === "us-gaap:CashCashEquivalentsAndShortTermInvestments") {
+        const match = facts.facts[
+          "us-gaap"
+        ]?.CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents?.units.USD?.filter(
+          (r) => r.accn === p.accn && r.end === p.end && !r.start,
+        );
+        if (!match?.length || !match.every((r) => r.val === p.val)) continue;
+      }
       const days = p.start ? daysBetween(p.start, p.end) : 0;
       if (INSTANT_ITEMS.has(item) ? !!p.start : !(days >= 340 && days <= 380)) continue;
       const fy = fiscalYearOf(p.end, calendar.get(p.end));

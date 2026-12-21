@@ -169,7 +169,7 @@ export async function runResearch(
           if (!store.all().length) throw new PipelineError("This issuer has no supported statement tags.");
           return raw;
         }
-        const fin = buildFinancials(facts, profile.ticker, profile.cik, store);
+        const fin = buildFinancials(facts, profile.ticker, profile.cik, store, { document: doc });
         attachSecurity(profile, facts, fin, store, doc);
         resolveDebt(facts, fin, store, profile.ticker, doc);
         if (!fin.annual.length)
@@ -311,14 +311,18 @@ export async function runResearch(
       "net income": lastRow?.netIncome,
       "operating cash flow": lastRow?.operatingCashFlow,
       "capital expenditure": lastRow?.capex,
-      debt: lastRow?.longTermDebt,
+      "noncurrent term debt": lastRow?.longTermDebt,
       cash: lastRow?.cash,
     })
       .filter(([, v]) => v === undefined)
       .map(([label]) => label);
     if (missing.length)
       warnings.push(
-        "Latest annual data unavailable for " + missing.join(", ") + ". Dependent calculations are omitted.",
+        (fin.security === "bank" || fin.security === "insurance"
+          ? "The financial company uses a different balance sheet. Standard operating-company fields excluded from calculations include "
+          : "Latest annual data unavailable for ") +
+          missing.join(", ") +
+          ".",
       );
   }
   const subject: PeerRow = {
@@ -616,6 +620,7 @@ async function buildPeers(
           issuerDollars(doc, input) ?? (await withPredecessor(e.ticker, input, src.loadCompanyFacts));
         if (!hasUsdFinancials(facts)) throw Error("Unsupported peer data");
         const fin = buildFinancials(facts, e.ticker, e.cik, store, {
+          document: doc,
           years: 3,
           keyPrefix: "peer:",
           quarterly: true,

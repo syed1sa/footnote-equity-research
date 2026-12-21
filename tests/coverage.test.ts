@@ -1,3 +1,5 @@
+import { headlineTopic } from "@/lib/news/topics";
+import { nativePeer, translatedBorrowings } from "@/lib/sec/supplement";
 import { createHash } from "node:crypto";
 import { checkEvaluationAccess, checkAccess, login } from "@/lib/guard";
 import { describe, expect, it, afterEach, vi } from "vitest";
@@ -303,4 +305,58 @@ it("validates a zero-cost gateway response before using it", async () => {
   expect(r.data.order).toEqual([1, 0]);
   expect(transport).toHaveBeenCalledTimes(2);
   expect(transport.mock.calls[1][1].redirect).toEqual("error");
+});
+
+it("groups identifiable headline topics locally", () => {
+  expect(headlineTopic("Stock rises after earnings")).toBe("Results & guidance");
+  expect(headlineTopic("Company announces a share buyback")).toBe("Dividends & buybacks");
+  expect(headlineTopic("Review of court ruling")).toBe("Legal & policy");
+  expect(headlineTopic("What to know today")).toBe("Other headlines");
+});
+
+it("requires a reconciled noncurrent subtotal, leaving leases outside the bonds and loans sum", () => {
+  const end = "2025-12-31";
+  const entries = [
+    "NoncurrentPortionOfNoncurrentBondsIssued",
+    "LongtermBorrowings",
+    "NoncurrentWarrantLiability",
+    "DeferredTaxLiabilities",
+    "NoncurrentLeaseLiabilities",
+    "NoncurrentRecognisedLiabilitiesDefinedBenefitPlan",
+    "OtherNoncurrentLiabilities",
+    "NoncurrentLiabilities",
+  ];
+  const rows = entries.map((t, i) => ({
+    concept: "ifrs-full:" + t,
+    unit: "USD",
+    value: [40, 20, 1, 6, 14, 4, 15, 100][i],
+    end,
+    member: "",
+  }));
+  const d = { filing: { ...filing, form: "20-F", reportDate: end }, rows };
+  const get = () => translatedBorrowings(d, new FactStore(), "TSM.longTermDebt.FY2025", end, "FY2025");
+  expect(get()?.value).toBe(60);
+  rows[6].value++;
+  expect(get()).toBeUndefined();
+  rows[6].value--;
+  rows[4].unit = "TWD";
+  expect(get()).toBeUndefined();
+});
+
+it("only compares same-period, same-currency native margins for a verified issuer", () => {
+  const end = "2025-12-31";
+  const rows = ["Revenue", "ProfitLossFromOperatingActivities"].map((tag, i) => ({
+    concept: "ifrs-full:" + tag,
+    unit: "TWD",
+    value: i ? 15 : 100,
+    start: "2025-01-01",
+    end,
+    member: "",
+  }));
+  const doc = { filing: { ...filing, form: "20-F", reportDate: end }, rows };
+  const p = { ...profile, cik: "1033767", ticker: "UMC" };
+  expect(nativePeer(p, doc, new FactStore())?.operatingMargin).toBe(0.15);
+  expect(nativePeer({ ...p, cik: "123" }, doc, new FactStore())).toBeUndefined();
+  rows[1].unit = "USD";
+  expect(nativePeer(p, doc, new FactStore())).toBeUndefined();
 });

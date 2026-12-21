@@ -1,4 +1,5 @@
 "use client";
+import { headlineTopic } from "@/lib/news/topics";
 import { useRef, useEffect, useState } from "react";
 import { formatFactValue } from "@/lib/facts";
 import type { Fact, FilingRef, NewsItem } from "@/lib/types";
@@ -49,7 +50,8 @@ export function SourceDrawer({ id, lookup, onClose }: { id: string; lookup: Look
       ? {
           Publisher: n.publisher,
           Date: n.published,
-          Classification: n.sentiment ?? "Unclassified",
+          "Headline topic": headlineTopic(n.title),
+          Sentiment: n.sentiment,
           "Model interpretation": n.why,
         }
       : { "Filing date": doc?.filed, Period: doc?.reportDate, Description: doc?.description };

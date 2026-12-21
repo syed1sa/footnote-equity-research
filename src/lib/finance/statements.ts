@@ -1,3 +1,4 @@
+import { translatedBorrowings, type Support } from "../sec/supplement";
 import { consecutive } from "./periods";
 import type { FactStore } from "../facts";
 import type { CompanyFactsFile } from "../sec/edgar";
@@ -78,7 +79,9 @@ export function addObservation(
   }
   return store.add(
     `${keyPrefix}${ticker}.${obs.item}.${period}`,
-    LABELS[obs.item],
+    obs.concept === "us-gaap:LongTermDebtAndCapitalLeaseObligations"
+      ? "Noncurrent debt including lease obligations"
+      : LABELS[obs.item],
     obs.value,
     unitOf(obs.item),
     {
@@ -155,7 +158,7 @@ export function buildFinancials(
   ticker: string,
   cik: string,
   store: FactStore,
-  opts: { years?: number; keyPrefix?: string; quarterly?: boolean } = {},
+  opts: { years?: number; keyPrefix?: string; quarterly?: boolean; document?: Support } = {},
 ): Financials {
   const years = opts.years ?? 6;
   const kp = opts.keyPrefix ?? "";
@@ -203,6 +206,19 @@ export function buildFinancials(
       (row as unknown as Record<string, number>)[item] = obs.value;
       row.factIds[item as keyof AnnualRow["factIds"]] = f.id;
       if (!row.periodEnd || obs.end > row.periodEnd) row.periodEnd = obs.end;
+    }
+    if (row.longTermDebt === undefined && +facts.cik === 1046179 && ticker === "TSM" && opts.document) {
+      const bonds = translatedBorrowings(
+        opts.document,
+        store,
+        `${kp}${ticker}.longTermDebt.FY${fy}`,
+        anchor.end,
+        `FY${fy}`,
+      );
+      if (bonds && typeof bonds.value === "number") {
+        row.longTermDebt = bonds.value;
+        row.factIds.longTermDebt = bonds.id;
+      }
     }
     // Derive gross profit and liabilities when they are not tagged directly.
     if (

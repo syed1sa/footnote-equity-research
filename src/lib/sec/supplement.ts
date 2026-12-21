@@ -23,6 +23,7 @@ export async function withPredecessor(
     ...Object.values(CONCEPTS)
       .flat()
       .map((k) => k.split(":")[1]),
+    "LongTermDebtAndCapitalLeaseObligations",
     "TemporaryEquityCarryingAmount",
     "RedeemableNoncontrollingInterestEquityCarryingAmount",
     "CostsAndExpenses",
@@ -53,7 +54,18 @@ export async function withPredecessor(
 
 const cover = "dei:EntityCommonStockSharesOutstanding";
 const interest = "ifrs-full:InterestPaidClassifiedAsFinancingActivities";
+const noncurrent = [
+  "NoncurrentPortionOfNoncurrentBondsIssued",
+  "LongtermBorrowings",
+  "NoncurrentWarrantLiability",
+  "DeferredTaxLiabilities",
+  "NoncurrentLeaseLiabilities",
+  "NoncurrentRecognisedLiabilitiesDefinedBenefitPlan",
+  "OtherNoncurrentLiabilities",
+  "NoncurrentLiabilities",
+].map((tag) => "ifrs-full:" + tag);
 const concepts = new Set([
+  ...noncurrent,
   cover,
   interest,
   "jnj:AccruedRebatesReturnsAndPromotions",
@@ -63,10 +75,17 @@ const concepts = new Set([
 ]);
 export type Support = { filing: FilingRef; rows: InlineNumber[] };
 export async function supplement(profile: CompanyProfile, load?: typeof loadInline) {
-  if (!load || ![1652044, 1326801, 1067983, 1046179, 313838, 200406].includes(+profile.cik)) return;
+  if (!load || ![1652044, 1326801, 1067983, 1046179, 313838, 1033767, 200406].includes(+profile.cik)) return;
   const filing = profile.filings.find((f) => ["10-Q", "10-K", "20-F"].includes(f.form));
   if (!filing?.reportDate) return;
   const html = await load(profile, filing);
+  if (
+    +profile.cik === 1046179 &&
+    !/each ADS represents (?:five(?: \(5\))?|5) common shares\b/i.test(
+      html.replace(/<[^>]+>/g, " ").replace(/(&#160;|&nbsp;|\s)+/g, " "),
+    )
+  )
+    return;
   return { filing, rows: readInline(html, profile.cik, concepts) };
 }
 export function issuerDollars(data: Support | undefined, file: CompanyFactsFile) {
@@ -119,6 +138,29 @@ function source(d: Support, r: InlineNumber) {
     title: r.member || r.concept,
   };
 }
+export function translatedBorrowings(d: Support, store: FactStore, key: string, end: string, period: string) {
+  if (d.filing.form !== "20-F" || d.filing.reportDate !== end) return;
+  const rows = noncurrent.map((tag) => reported(d.rows, tag, end, "USD", false));
+  if (rows.some((r) => !r || r.value < 0)) return;
+  const total = rows.at(-1)!.value;
+  // Only use the bond and loan amounts if the entire reported
+  // noncurrent subtotal ties. The lease line is a separate obligation.
+  if (total <= 0 || rows.slice(0, -1).reduce((sum, r) => sum + r!.value, 0) !== total) return;
+  const inputs = rows.map((r) =>
+    store.add(key + ".component." + r!.concept, r!.concept, r!.value, "USD", source(d, r!), period),
+  );
+  return store.addComputed(
+    key,
+    "Noncurrent bonds and loans",
+    rows[0]!.value + rows[1]!.value,
+    "USD",
+    "Noncurrent bonds + long-term borrowings. Other rows check the noncurrent liabilities subtotal. Leases excluded.",
+    inputs,
+    period,
+    { end },
+  );
+}
+
 export function attachSecurity(
   profile: CompanyProfile,
   file: CompanyFactsFile,
@@ -294,16 +336,22 @@ export function predecessorFiling(file: CompanyFactsFile): FilingRef | undefined
     };
 }
 
-// Dimensionless peer margins can be compared without converting yen to USD.
+// Dimensionless margins can be compared without converting the native amounts.
 export function nativePeer(p: CompanyProfile, d: Support, store: FactStore): PeerRow | undefined {
-  if (+p.cik !== 313838 || p.ticker !== "SONY" || d.filing.form !== "20-F") return;
+  const currency =
+    +p.cik === 313838 && p.ticker === "SONY"
+      ? "JPY"
+      : +p.cik === 1033767 && p.ticker === "UMC"
+        ? "TWD"
+        : undefined;
+  if (!currency || d.filing.form !== "20-F") return;
   const end = d.filing.reportDate!;
-  const rev = reported(d.rows, "ifrs-full:Revenue", end, "JPY", true);
+  const rev = reported(d.rows, "ifrs-full:Revenue", end, currency, true);
   if (!rev || rev.value <= 0) return;
   const key = "peer:" + p.ticker + ".",
     period = "Year ended " + end;
   const native = (r: InlineNumber) =>
-    store.add(key + r.concept, r.concept, "JPY " + r.value, "text", source(d, r), period);
+    store.add(key + r.concept, r.concept, currency + " " + r.value, "text", source(d, r), period);
   const base = native(rev);
   const row: PeerRow = {
     ticker: p.ticker,
@@ -311,21 +359,21 @@ export function nativePeer(p: CompanyProfile, d: Support, store: FactStore): Pee
     cik: p.cik,
     periodEnd: end,
     fy: Number(end.slice(0, 4)),
-    reason: "IFRS margins in JPY. Dollar totals and multiples excluded.",
+    reason: "IFRS margins in " + currency + ". Dollar totals and multiples excluded.",
     factIds: {},
   };
   for (const [field, concept] of [
     ["operatingMargin", "ProfitLossFromOperatingActivities"],
     ["netMargin", "ProfitLossAttributableToOwnersOfParent"],
   ] as const) {
-    const n = reported(d.rows, "ifrs-full:" + concept, end, "JPY", true);
+    const n = reported(d.rows, "ifrs-full:" + concept, end, currency, true);
     if (!n || n.start !== rev.start) continue;
     const f = store.addComputed(
       key + field,
       field === "operatingMargin" ? "Operating margin" : "Net margin",
       n.value / rev.value,
       "percent",
-      "Reported JPY earnings / reported JPY revenue",
+      "Reported " + currency + " earnings / reported " + currency + " revenue",
       [native(n), base],
       period,
     )!;

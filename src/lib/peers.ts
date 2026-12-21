@@ -4,7 +4,7 @@
 
 const GROUPS: string[][] = [
   ["NVDA", "AMD", "AVGO", "INTC", "QCOM", "MRVL", "ARM"],
-  ["TSM", "INTC", "SAMSUNG", "GFS", "UMC"],
+  ["TSM", "INTC", "GFS", "UMC", "TSEM"],
   ["AAPL", "MSFT", "GOOGL", "AMZN", "META", "SONY"],
   ["MSFT", "GOOGL", "AMZN", "ORCL", "CRM", "IBM"],
   ["GOOGL", "META", "MSFT", "AMZN", "SNAP", "PINS"],

@@ -13,6 +13,7 @@ const ChartSet = dynamic(() => import("./Charts").then((m) => m.ChartSet), {
 });
 import { SourceDrawer, type Lookup } from "./SourceDrawer";
 import { BookLab, ValuationLab, initialScenario } from "./ValuationLab";
+import { headlineTopic } from "@/lib/news/topics";
 import { QualityCard } from "./QualityCard";
 
 const CITE = /\[((?:[FNS]\d+)(?:\s*,\s*[FNS]\d+)*)\]/g;
@@ -48,6 +49,12 @@ export function ReportView({
   onRerun?: () => void;
 }) {
   const [open, setOpen] = useState<string>();
+  const [topic, setTopic] = useState("");
+  const newsByTopic = useMemo(
+    () => report.news.map((n) => ({ n, label: headlineTopic(n.title) })),
+    [report.news],
+  );
+  const topics = Array.from(new Set(newsByTopic.map((r) => r.label))).sort();
   const model = report.valuation ?? report.equityModel;
   const book = report.equityModel?.kind === "book" ? report.equityModel : undefined;
   const [multiple, setMultiple] = useState(report.bookMultiple ?? 1);
@@ -314,10 +321,37 @@ export function ReportView({
             {/* News */}
             {report.news.length > 0 && (
               <div className="card p-5">
-                <p className="label">Headlines · secondary context · interpretations unverified</p>
-                <ul className="mt-3 divide-y divide-ink-100">
-                  {report.news.map((n) => (
-                    <li key={n.id} className="flex flex-wrap gap-3 py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-xl font-semibold">Headlines</h2>
+                    <p className="mt-1 text-xs text-ink-700">
+                      Topics use words in the headline. Interpretations are unverified.
+                    </p>
+                  </div>
+                  {topics.length > 1 && (
+                    <label className="no-print block min-w-0 max-w-full text-sm">
+                      <span className="sr-only">Filter headlines by topic</span>
+                      <select
+                        className="block max-w-full rounded-lg border border-ink-300 bg-white p-2"
+                        value={topic}
+                        onChange={(e) => setTopic(e.target.value)}
+                      >
+                        <option value="">All topics ({report.news.length})</option>
+                        {topics.map((t) => (
+                          <option key={t} value={t}>
+                            {t} ({newsByTopic.filter((x) => x.label === t).length})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+                <ul className="mt-3 divide-y divide-ink-100" aria-label="News headlines">
+                  {newsByTopic.map(({ n, label }) => (
+                    <li
+                      key={n.id}
+                      className={`${topic && topic !== label ? "hidden print:flex" : "flex"} flex-wrap gap-3 py-2.5`}
+                    >
                       <button className="cite mt-0.5 h-fit" onClick={() => setOpen(n.id)}>
                         {n.id}
                       </button>
@@ -331,8 +365,8 @@ export function ReportView({
                           {n.title}
                         </a>
                         <p className="mt-0.5 text-xs text-ink-500">
-                          {!n.sentiment && "Unclassified · "}
-                          {n.publisher} · {n.published.slice(0, 10)}
+                          <span className="font-medium text-ink-700">{label}</span> · {n.publisher} ·{" "}
+                          {n.published.slice(0, 10)}
                           {n.why && <> · Interpretation · {n.why}</>}
                         </p>
                       </div>
